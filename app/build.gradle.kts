@@ -57,11 +57,14 @@ dependencies {
 
     // Compose for TV
     implementation("androidx.compose.ui:ui")
-    implementation("androidx.compose.ui:ui-tooling-preview")
+    // material3 carries material-icons-core (Home/Search/Settings/Refresh),
+    // which is all the app draws. material-icons-extended is ~10k vectors and
+    // was never shrunk out of the debug APK.
     implementation("androidx.compose.material3:material3")
-    implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.tv:tv-material:1.0.0")
-    debugImplementation("androidx.compose.ui:ui-tooling")
+    // No ui-tooling / ui-tooling-preview: not a single @Preview exists in the
+    // source, and the debug APK is the shipped build — the inspector and the
+    // preview runtime were several MB of dex on every TV install.
 
     // Navigation
     implementation("androidx.navigation:navigation-compose:2.8.0")
@@ -77,11 +80,11 @@ dependencies {
     implementation("androidx.media3:media3-ui:$media3")
     implementation("androidx.media3:media3-common:$media3")
 
-    // Networking + scraping
+    // Networking + scraping. No Retrofit: the API layer is plain OkHttp
+    // (no @GET/POST service survived the DesiDubAnime removal), and on a TV
+    // box every unused library is dex to load and RAM to hold.
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("com.squareup.okhttp3:logging-interceptor:4.12.0")
-    implementation("com.squareup.retrofit2:retrofit:2.11.0")
-    implementation("com.squareup.retrofit2:converter-kotlinx-serialization:2.11.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
     implementation("org.jsoup:jsoup:1.18.1")
 

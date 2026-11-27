@@ -1898,7 +1898,7 @@ class AnimeRepository(
         /** Marker stored with a PROVEN empty page (never a failed fetch). */
         const val ZERO_STRIKES = 2
         /** Pages verified per feed build (the newest cards only). */
-        const val VERIFY_CARDS_PER_BUILD = 10
+        const val VERIFY_CARDS_PER_BUILD = 6
         /** ...of which this many are in flight at once. */
         const val VERIFY_CONCURRENCY = 2
         const val EPISODES_TTL_MS = 2 * 60_000L    // new episodes should show up quickly

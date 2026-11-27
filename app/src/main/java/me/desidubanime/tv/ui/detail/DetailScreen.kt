@@ -280,12 +280,17 @@ private fun InfoHeader(
 ) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
     Row {
-        AsyncImage(
-            model = ImageRequest.Builder(ctx)
+        // Remembered: the header recomposes on every focus move through the
+        // episode grid, and the request used to be rebuilt each time.
+        val posterRequest = remember(data.anime.posterUrl) {
+            ImageRequest.Builder(ctx)
                 .data(data.anime.posterUrl.ifBlank { null })
                 .size(360, 500)                  // detail poster: ~180dp x 250dp @2x
                 .addHeader("User-Agent", Api.USER_AGENT)
-                .build(),
+                .build()
+        }
+        AsyncImage(
+            model = posterRequest,
             contentDescription = data.anime.title,
             contentScale = ContentScale.Crop,
             modifier = Modifier
@@ -382,12 +387,15 @@ private fun EpisodeCard(
         glow = CardDefaults.glow(),
     ) {
         Box(Modifier.fillMaxWidth().height(96.dp)) {
-            AsyncImage(
-                model = ImageRequest.Builder(ctx)
+            val thumbRequest = remember(episode.thumbnail, fallbackPoster) {
+                ImageRequest.Builder(ctx)
                     .data(episode.thumbnail.ifBlank { fallbackPoster.ifBlank { null } })
                     .size(320, 192)              // episode card: full width of card x 96dp @2x
                     .addHeader("User-Agent", Api.USER_AGENT)
-                        .build(),
+                    .build()
+            }
+            AsyncImage(
+                model = thumbRequest,
                 contentDescription = episode.number,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),

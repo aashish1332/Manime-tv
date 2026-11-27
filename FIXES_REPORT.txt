@@ -1614,3 +1614,68 @@ CHECKS
 NOT VERIFIED: no adb/TV. Whether link.animedrive.in answers the challenge on a
 given day cannot be reproduced here either, so the "gated page never prunes"
 path is reasoned and compiled, not observed.
+
+================================================================
+N. LOW-SPEC TV PASS — same behaviour, less work per frame
+================================================================
+
+NO VERSION BUMP. versionCode 12 / versionName 1.2.9 unchanged, and no build
+was published. Every change below is either a removed allocation or a removed
+draw; no screen, request or feature changed.
+
+PER-FRAME AND PER-RECOMPOSE WORK
+- AnimeCard, WatchCard and both images on Detail used to build a fresh Coil
+  ImageRequest inside composition. A D-pad move recomposes the focused card,
+  so the builder (and its header map) was allocated again on every key press,
+  across every visible tile. All four are now `remember(key) { }`.
+- The card scrim covered the WHOLE poster — a full-cell gradient blend per
+  visible card per frame. It now covers the bottom 42%, which is all the
+  badge strip needs.
+- A card with a poster no longer paints its placeholder surfaceVariant
+  background underneath the image (it was covered anyway).
+- Hero: `heroItems` was rebuilt on every recomposition of the grid's content
+  lambda, and HeroSection keys its rotation on the list instance — so every
+  focus move in the grid restarted the 6 s timer and re-keyed the banner.
+  Remembered on `feed` now, and the hero image lost its `.crossfade(true)`
+  (AnimatedContent already fades the slide; the second fade was double GPU
+  work on a full-screen bitmap).
+- `contentType = "anime-card"` on the catalogue grid, matching Home/Search.
+
+ALLOCATION CHURN
+- DebugLog.log() copied its whole 300-line buffer into a new immutable list
+  and emitted it on EVERY call, and the resolve path logs dozens of lines per
+  episode (GDFlix stage timings, probe verdicts, AD/TW lookups). Nothing is
+  materialised unless the flow actually has a subscriber (Settings panel /
+  player overlay); the ring buffer and the crash dump still get every line.
+- The debug log line is only written to logcat when the tag is loggable.
+
+BACKGROUND LOAD
+- The empty-card verifier now probes 6 cards per feed build instead of 10 —
+  each probe is a ~200 KB page plus a Jsoup parse on the same CPU that is
+  decoding posters. The probe rules themselves are untouched.
+
+PACKAGING
+- Removed `material-icons-extended` (the app draws Home, Search, Settings and
+  Refresh — all in material-icons-core, which material3 already brings).
+  The one `Sync` icon became `Refresh`.
+- Removed Retrofit + its kotlinx-serialization converter: zero `retrofit2`
+  imports survived the DesiDubAnime removal, so it was dex to load and RAM to
+  hold for nothing.
+- Removed `ui-tooling` / `ui-tooling-preview`: there is not a single @Preview
+  in the source, and the debug APK is what ships.
+- A clean `:app:assembleDebug` now produces app-debug.apk at 15,585,739 bytes
+  (14.9 MB) against the published v1.2.9 asset at 23,277,636 bytes (22.2 MB).
+  Part of that is the dependency removals and part is stale multidex output
+  that the old incremental builds had been carrying; the clean number is the
+  honest one.
+
+CHECKS
+- :app:compileDebugKotlin BUILD SUCCESSFUL
+- :app:searchCheck PASS - 19 checks
+- :app:assembleDebug BUILD SUCCESSFUL from a clean build
+- app-debug.apk 15,585,739 bytes
+NOT VERIFIED: no adb and no TV here. Nothing was watched on a panel, so frame
+times, focus latency and memory use are reasoned from the code (allocations
+removed, overdraw removed, no new per-frame work) and are NOT measured. The
+player path was left alone: it already runs DefaultRenderersFactory with
+decoder fallback, a 45 s/75 s forward buffer and a byte cap.

@@ -5,6 +5,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -80,16 +81,30 @@ fun AnimeCard(
             Modifier
                 .fillMaxWidth()
                 .aspectRatio(POSTER_ASPECT)
-                .background(MaterialTheme.colorScheme.surfaceVariant),
+                // No background fill when a poster will cover the cell: one
+                // less full-size draw per card in a 6-column grid.
+                .then(
+                    if (anime.posterUrl.isBlank()) {
+                        Modifier.background(MaterialTheme.colorScheme.surfaceVariant)
+                    } else {
+                        Modifier
+                    },
+                ),
         ) {
             if (anime.posterUrl.isNotBlank()) {
-                AsyncImage(
-                    model = ImageRequest.Builder(ctx)
+                // REMEMBERED. A focus change recomposes this card, and the
+                // request builder used to be allocated again on every one of
+                // them — 24 cards x every D-pad move. 256x384 is the size the
+                // tile is actually drawn at on a 720p/1080p panel.
+                val request = remember(anime.posterUrl) {
+                    ImageRequest.Builder(ctx)
                         .data(anime.posterUrl)
-                        .size(300, 450)                  // 2:3 poster — downsample at decode time
+                        .size(256, 384)
                         .addHeader("User-Agent", Api.USER_AGENT)
-                        // removed crossfade for smoother scrolling
-                        .build(),
+                        .build()
+                }
+                AsyncImage(
+                    model = request,
                     contentDescription = anime.title,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
@@ -105,11 +120,14 @@ fun AnimeCard(
                     modifier = Modifier.align(Alignment.Center),
                 )
             }
-            // A single static gradient keeps the badges legible on bright
-            // artwork. No blur, no animation — it must cost one draw call.
+            // Scrim for the badges, drawn over the BOTTOM 42% only. It used
+            // to cover the whole poster, which meant a full-cell gradient
+            // blend for every visible card on every frame.
             Box(
                 Modifier
-                    .fillMaxSize()
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth()
+                    .fillMaxHeight(0.42f)
                     .background(PosterScrim),
             )
             if (isNew) NewBadge(Modifier.align(Alignment.TopEnd), text = badgeText)

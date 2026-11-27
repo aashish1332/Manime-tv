@@ -59,13 +59,17 @@ fun WatchCard(
     ) {
         val ctx = androidx.compose.ui.platform.LocalContext.current
         Box(Modifier.fillMaxWidth().aspectRatio(POSTER_ASPECT)) {
-            AsyncImage(
-                model = ImageRequest.Builder(ctx)
+            // Remembered per poster: focus changes recompose this tile and
+            // must not rebuild the image request each time.
+            val request = remember(entry.posterUrl) {
+                ImageRequest.Builder(ctx)
                     .data(entry.posterUrl.ifBlank { null })
-                    .size(300, 450)               // 2:3 thumbnail same as AnimeCard
+                    .size(256, 384)               // 2:3 thumbnail same as AnimeCard
                     .addHeader("User-Agent", Api.USER_AGENT)
-                    // removed crossfade for smoother scrolling
-                    .build(),
+                    .build()
+            }
+            AsyncImage(
+                model = request,
                 contentDescription = entry.animeTitle,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),

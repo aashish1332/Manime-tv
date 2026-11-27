@@ -218,7 +218,8 @@ private fun heroImage(
     .data(url.ifBlank { null })
     .size(width, height)
     .addHeader("User-Agent", Api.USER_AGENT)
-    .crossfade(true)
+    // No crossfade: AnimatedContent already fades the whole slide, and a
+    // second fade doubles the GPU work on the one image that is full-screen.
     .build()
 
 private const val ROTATE_MS = 6_000L

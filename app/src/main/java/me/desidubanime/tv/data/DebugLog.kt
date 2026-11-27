@@ -42,8 +42,14 @@ object DebugLog {
         val line = String.format("[%6.2fs] %-9s %s", t, area, message)
         entries.addLast(line)
         while (entries.size > MAX) entries.removeFirst()
-        Log.d(TAG, line)
-        _lines.value = entries.toList()
+        if (android.util.Log.isLoggable(TAG, Log.DEBUG)) Log.d(TAG, line)
+        // ONLY MATERIALISE WHEN SOMETHING IS WATCHING. This used to copy the
+        // whole 300-line buffer (plus a new immutable list) on EVERY log call,
+        // and the resolve path logs dozens of lines per episode — pure
+        // allocation churn for a panel nobody had open, which on a 1 GB box
+        // shows up as GC pauses during playback. The flow only feeds Settings
+        // and the player overlay, so subscription is the right gate.
+        if (_lines.subscriptionCount.value > 0) _lines.value = entries.toList()
     }
 
     /** Snapshot of the current buffer (for the crash handler). */

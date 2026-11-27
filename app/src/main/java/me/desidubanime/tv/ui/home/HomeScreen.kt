@@ -25,7 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -235,6 +235,16 @@ private fun HomeSections(
         }
         return
     }
+    // Auto-rotating hero of the newest content (new episodes first).
+    // REMEMBERED outside the grid: this list was rebuilt on every
+    // recomposition of the grid's content lambda, and HeroSection keys its
+    // rotation on the list instance — a fresh list restarted the 6 s timer and
+    // re-keyed the banner on every focus move in the grid.
+    val heroItems = androidx.compose.runtime.remember(feed) {
+        (feed.newEpisodes.take(4) + feed.newReleases.take(4))
+            .distinctBy { it.id }
+            .take(6)
+    }
     LazyVerticalGrid(
         columns = GridCells.Fixed(6),
         horizontalArrangement = Arrangement.spacedBy(16.dp),
@@ -242,10 +252,6 @@ private fun HomeSections(
         contentPadding = PaddingValues(top = 8.dp, bottom = 40.dp),
         modifier = Modifier.fillMaxSize(),
     ) {
-        // Auto-rotating hero of the newest content (new episodes first).
-        val heroItems = (feed.newEpisodes.take(4) + feed.newReleases.take(4))
-            .distinctBy { it.id }
-            .take(6)
         if (heroItems.isNotEmpty()) {
             item(key = "hero", span = { GridItemSpan(maxLineSpan) }) {
                 HeroSection(items = heroItems, onOpen = onOpenAnime, badgeFor = ::badge)
@@ -345,7 +351,7 @@ private fun Sidebar(
         SidebarItem(
             label = if (feedLoading) "Refreshing..." else "Refresh",
             selected = false,
-            icon = Icons.Default.Sync,
+            icon = Icons.Default.Refresh,
             spinning = feedLoading,
             enabled = !feedLoading,
             onClick = onRefresh,
@@ -444,7 +450,7 @@ private fun PageGrid(
         contentPadding = PaddingValues(vertical = 24.dp),
         modifier = Modifier.fillMaxSize(),
     ) {
-        items(anime, key = { it.id }) { a ->
+        items(anime, key = { it.id }, contentType = { "anime-card" }) { a ->
             AnimeCard(anime = a, onClick = { onOpenAnime(a) })
         }
     }
