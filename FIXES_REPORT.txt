@@ -1845,3 +1845,48 @@ CHECKS
 NOT VERIFIED: no adb/TV, so no feed build, scroll or playback was timed on a
 television. The milliseconds above are desktop-JVM measurements of the helpers,
 not device frame times.
+
+================================================================
+R. EVERY CARD SHOWED 0 EPISODES (2026-11-27)
+================================================================
+
+CAUSE: CLOUDFLARE'S BEACON, NOT THE LIGHTWEIGHT PASS
+Not a regression from the performance work. Verified by running the app's OWN
+parser on the JVM against a live page:
+  - before: episodePage(https://new.adhlinks.com/episode/devils-crest/)
+            -> AdhEpisodePage(episodes=[], ok=false)
+  - after:  -> 5 episodes x 12 hub links (hubcloud / gdflix / filebee /
+            fpgo), ok=true
+The page itself is fine: 196 KB, real <title>, five "Episode: N" blocks,
+working drive links. It also carries Cloudflare's bot-detection beacon
+  <script src="/cdn-cgi/challenge-platform/scripts/jsd/main.js?ray=...">
+Cloudflare now injects that beacon into ORDINARY pages, and
+AdPageBrowser.looksLikeChallenge() matched the bare word "challenge-platform".
+So every ADH episode page was thrown away as a challenge: empty list, ok=false
+("unknown"), which is also why none of those cards got pruned - an unknown
+read is deliberately never recorded as empty. Every card therefore opened
+with 0 episodes while Home still listed it.
+
+THE FIX (one function)
+- Conclusive interstitial markers still match anywhere: "just a moment",
+  "__cf_chl", "cf-browser-verification", "attention required! | cloudflare",
+  "enable javascript and cookies to continue", and "performing security
+  verification" + "cloudflare".
+- "challenge-platform" - the only marker that also rides on good pages - now
+  counts ONLY on a document small enough to be an interstitial
+  (< 30,000 chars; real ones are ~5-20 KB).
+- FileHostResolver has its own copy of this check and it never had the loose
+  marker, so it is untouched. AnimeDriveScraper and ToonWorldScraper use
+  AdPageBrowser's version and inherit the fix.
+
+CHECKS
+- :app:compileDebugKotlin BUILD SUCCESSFUL
+- live parser probe: 5 episodes, ok=true (was 0, ok=false)
+- :app:searchCheck PASS - 19 checks
+- :app:assembleDebug BUILD SUCCESSFUL, 15,591,129 B,
+  sha256 48cfb78ad4b7f3e44f786a7e59c7e61e87799a936c0b1bd6bd421d2a91b24f42
+- versionCode 12 / versionName 1.2.9 unchanged
+NOT VERIFIED: no adb/TV, so the parse was proven on a desktop JVM against the
+live sites, not on the television. ToonWorld's episode page was not parsed in
+the probe (its links are relative, so the post-content URL scrape found none);
+it shares the fixed function but is untested here.
