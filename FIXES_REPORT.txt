@@ -1791,3 +1791,57 @@ CHECKS
 NOT VERIFIED: no adb/TV, so nothing was played and no feed build was timed on a
 television. The 40 ms figure is a desktop-JVM measurement of the removed
 Pattern.compile calls, not a device frame-time or cold-start measurement.
+
+================================================================
+Q. MERGE REVIEW + PER-TITLE MEMO
+================================================================
+
+REVIEW OF THE PREVIOUS PASS
+- The id -> index edit IS in both merge functions: mergeAd() builds it after
+  `val merged = ddaAll.toMutableList()` and uses `indexById[hit.id] ?: -1`;
+  mergeTw() has the same pair (grep for indexById returns exactly two
+  declarations and two uses). Both still append their adOnly/twOnly tier at the
+  end, so the index is never invalidated mid-loop (entries are replaced, never
+  inserted).
+- mergeTw still returns `merged + twOnly`, and `hit` is still used for the
+  adByAnimeId/twByAnimeId re-point, so nothing was orphaned by the edit.
+- CUT: six imports left dead by the earlier UI pass in AnimeCard
+  (layout.height, ui.draw.shadow, animation.core.animateFloatAsState,
+  animation.core.tween, text.style.TextOverflow, tv.material3.Glow) and
+  foundation.layout.fillMaxWidth in PlayerScreen. Verified unused by grepping
+  the whole file for each symbol, not by trusting the compiler.
+
+MEMOISING THE TITLE HELPERS
+One title is processed many times per merge: mergeAd() and mergeTw() each build
+an exact-key index over every card, collapseDuplicates() re-keys the whole
+catalog for tier 1 and derives season + tokens again for tier 2, and post
+titles go through the same helpers. clean() alone is entity-unescaping plus
+four regex passes.
+- Titles now memoises clean(), the season split (baseAndSeason) and the
+  base-token set, keyed by the raw title. All three are pure functions of the
+  title, so a cached answer cannot change a match — searchCheck's 19 title/
+  matching assertions still pass.
+- The caches are three access-ordered LRUs capped at 1024 entries each, so a TV
+  left running for days holds a bounded few hundred kilobytes rather than every
+  title it has ever seen. They are process-wide on purpose: the next refresh,
+  the next search and the next detail open ask about the same titles.
+
+MEASURED (desktop JVM, this PC, the real compiled Titles class, 600 cards
+through keys()+baseTokens() — warm JIT, ~100 distinct titles):
+  cold memo 22.4 ms, warm memo 6.8 ms
+So a feed rebuild now costs ~7 ms in title normalisation instead of paying the
+clean+season+tokenise walk per call. The previous round's measurement still
+stands for what the hoist removed: 12,600 Pattern.compile calls = 40.0 ms
+(3.2 us each) over a comparable workload, and that cost is now zero.
+A TV SoC is slower than this desktop with a later-warming JIT, so the per-merge
+figure there is higher; the merge lane is off the UI thread, so it shows up as
+the feed settling sooner rather than as frame time.
+
+CHECKS
+- :app:compileDebugKotlin BUILD SUCCESSFUL
+- :app:searchCheck PASS - 19 checks
+- :app:assembleDebug BUILD SUCCESSFUL
+- versionCode 12 / versionName 1.2.9 unchanged; nothing published
+NOT VERIFIED: no adb/TV, so no feed build, scroll or playback was timed on a
+television. The milliseconds above are desktop-JVM measurements of the helpers,
+not device frame times.

@@ -38,6 +38,42 @@ object Titles {
         Regex("""^(.*?)\s(II|III|IV|VI|VII|VIII|IX)(?::.*)?$""", RegexOption.IGNORE_CASE)
     private val RX_BASE_TRAILING_DIGIT = Regex("""^(.*)\s(\d)$""")
 
+    /**
+     * Cleaned titles, season splits and base-token sets, memoised by title.
+     *
+     * ONE TITLE IS PROCESSED MANY TIMES PER FEED MERGE. mergeAd() and mergeTw()
+     * each build an exact-key index over every card (clean + season split), then
+     * collapseDuplicates() re-keys the whole catalog for tier 1, derives the
+     * season and token index for tier 2, and fuse() re-reads seasons again — and
+     * those helpers are called for post titles as well as card titles. clean()
+     * alone is entity-unescaping plus four regex passes, so a 600-card rebuild
+     * was re-deriving the same handful of strings several thousand times.
+     *
+     * These are pure functions of the title, so a cached answer cannot change a
+     * match. The caches are access-ordered LRUs capped at [MEMO_MAX]: a TV that
+     * sits on the app for days holds a bounded few hundred kilobytes, never a
+     * copy of every title it has ever seen. They are process-wide rather than
+     * scoped to one merge on purpose — the next refresh, the next search and
+     * the next detail open all ask about the same titles again.
+     */
+    private val memoClean = Lru<String>(MEMO_MAX)
+    private val memoBase = Lru<Pair<String, Int>>(MEMO_MAX)
+    private val memoTokens = Lru<Set<String>>(MEMO_MAX)
+
+    private const val MEMO_MAX = 1024
+
+    /** Access-ordered LRU. Synchronised: scrapes and the merge lane share it. */
+    private class Lru<T>(private val max: Int) {
+        private val map = object : LinkedHashMap<String, T>(64, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, T>?): Boolean =
+                size > max
+        }
+
+        @Synchronized fun get(key: String): T? = map[key]
+
+        @Synchronized fun put(key: String, value: T) { map[key] = value }
+    }
+
     fun seasonOf(name: String): Int? {
         RX_SEASON_N.find(name)
             ?.let { return it.groupValues[1].toInt() }
@@ -58,6 +94,11 @@ object Titles {
      * plus roman-numeral seasons ("Clevatess II" == "Clevatess Season 2").
      */
     fun baseAndSeason(title: String): Pair<String, Int> {
+        memoBase.get(title)?.let { return it }
+        return splitSeason(title).also { memoBase.put(title, it) }
+    }
+
+    private fun splitSeason(title: String): Pair<String, Int> {
         RX_BASE_SEASON.find(title)
             ?.let { return squash(it.groupValues[1]) to it.groupValues[2].toInt() }
         RX_BASE_NTH_SEASON.find(title)
@@ -88,10 +129,13 @@ object Titles {
      * named after one of these words survives.
      */
     fun clean(title: String): String {
+        memoClean.get(title)?.let { return it }
         var s = stripTags(Parser.unescapeEntities(title, false))
         val cut = BOILERPLATE.find(s)?.takeIf { it.range.first > 0 }?.range?.first
         if (cut != null) s = s.substring(0, cut)
-        return s.replace(RX_TRAILING_JUNK, "").replace(RX_WS, " ").trim()
+        return s.replace(RX_TRAILING_JUNK, "").replace(RX_WS, " ")
+            .trim()
+            .also { memoClean.put(title, it) }
     }
 
     /**
@@ -156,7 +200,10 @@ object Titles {
     private fun norm(s: String): String = s.lowercase().filter { it.isLetterOrDigit() }
 
     /** Significant words of a title's BASE name (season + boilerplate removed). */
-    fun baseTokens(title: String): Set<String> = tokens(baseAndSeason(clean(title)).first)
+    fun baseTokens(title: String): Set<String> {
+        memoTokens.get(title)?.let { return it }
+        return tokens(baseAndSeason(clean(title)).first).also { memoTokens.put(title, it) }
+    }
 
     /**
      * How alike two token sets are, 0.0–1.0 (Jaccard). Used to catch cross-site
