@@ -60,7 +60,21 @@ class EpisodeProbeStore(private val context: Context) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    fun load(): Map<String, ProbeEntry> = synchronized(lock) { readLocked() }
+    /**
+     * Everything known right now — the file's contents PLUS probes that are
+     * still queued for the next flush. Without the [pending] overlay a caller
+     * that loads while a burst is in flight (e.g. a second detail open during
+     * a verification run) would read the pre-burst file and miss looks that
+     * have already been recorded. A queued entry always wins: it is newer than
+     * what is on disk.
+     */
+    fun load(): Map<String, ProbeEntry> = synchronized(lock) {
+        if (pending.isEmpty()) {
+            readLocked()
+        } else {
+            HashMap(readLocked()).apply { putAll(pending) }
+        }
+    }
 
     /**
      * Merge + persist.

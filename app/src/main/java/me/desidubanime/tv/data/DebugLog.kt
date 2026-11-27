@@ -8,7 +8,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import kotlin.math.roundToInt
+import java.util.Locale
 
 /**
  * In-app diagnostic log for the server-resolution path.
@@ -69,7 +69,11 @@ object DebugLog {
     @Synchronized
     fun log(area: String, message: String) {
         if (startedAt == 0L) startedAt = System.currentTimeMillis()
-        val line = formatLine((System.currentTimeMillis() - startedAt) / 1000f, area, message)
+        // Locale.US on purpose: the default locale can render the decimal
+        // separator as a comma ("1,20s"), and this file is pasted into bug
+        // reports.
+        val t = (System.currentTimeMillis() - startedAt) / 1000.0
+        val line = String.format(Locale.US, "[%6.2fs] %-9s %s", t, area, message)
         entries.addLast(line)
         while (entries.size > MAX) entries.removeFirst()
         if (Log.isLoggable(TAG, Log.DEBUG)) Log.d(TAG, line)
@@ -87,30 +91,5 @@ object DebugLog {
         entries.clear()
         startedAt = 0L
         _lines.value = emptyList()
-    }
-
-    /**
-     * `[  1.20s] resolve   message`, built by hand.
-     *
-     * `String.format("[%6.2fs] %-9s %s", ...)` allocated a Formatter (and its
-     * parse state) per line — dozens per resolved episode — and rendered the
-     * decimal separator from the device locale, so the same log could read
-     * "1,20s" on a Hindi or European TV. This produces the identical layout
-     * with one StringBuilder and always a dot.
-     */
-    private fun formatLine(t: Float, area: String, message: String): String {
-        val centis = (t * 100f).roundToInt().coerceAtLeast(0)
-        val secs = centis / 100
-        val cents = centis % 100
-        val b = StringBuilder(message.length + area.length + 24)
-        b.append('[')
-        repeat(3 - secs.toString().length) { b.append(' ') }
-        b.append(secs).append('.')
-        if (cents < 10) b.append('0')
-        b.append(cents).append("s] ")
-        b.append(area)
-        repeat(9 - area.length) { b.append(' ') }
-        b.append(message)
-        return b.toString()
     }
 }

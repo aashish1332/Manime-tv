@@ -1698,10 +1698,10 @@ copied per log line, and a panel that opens now always renders the current
 buffer, including lines written before it existed. The player's loading
 overlay benefits too: it used to show nothing until the NEXT log line arrived.
 
-`log()` also stopped using `String.format("[%6.2fs] %-9s %s", ...)`, which
-allocated a Formatter per line (dozens per resolved episode) and took the
-decimal separator from the device locale, so a log could read "1,20s" on some
-TVs. The hand-built line is byte-identical in layout and always uses a dot.
+`log()` still formats with `String.format`, but pinned to `Locale.US`: the
+DEFAULT locale renders the decimal separator as a comma on some TVs
+("1,20s"), and this text is pasted into bug reports. The per-line formatting
+cost was not worth hand-rolling for a debug string.
 
 2. COLD START
 - Coil's ImageLoader is now built on the IO scope in App.onCreate instead of
@@ -1717,9 +1717,12 @@ TVs. The hand-built line is byte-identical in layout and always uses a dot.
   sort 600 entries, serialise, temp-file + rename — and one detail open probes
   three sources, the verifier probes several cards back to back. The loaded map
   is now kept in memory and writes are coalesced into one flush per burst
-  (1.5s of quiet). Pruning reads the repository's in-memory map, so what the
-  viewer sees is unchanged; a probe lost to a kill is a refetch, which is what
-  this store already documented as its worst case.
+  (1.5s of quiet). `load()` overlays the still-queued `pending` map on the file
+  contents, so a caller that loads mid-burst (a second detail open during
+  verification) sees every look already recorded, not the pre-burst file.
+  Pruning reads the repository's in-memory map, so what the viewer sees is
+  unchanged; a probe lost to a kill is a refetch, which is what this store
+  already documented as its worst case.
 
 CHECKS
 - :app:compileDebugKotlin BUILD SUCCESSFUL
