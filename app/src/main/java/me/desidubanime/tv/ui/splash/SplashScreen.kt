@@ -25,8 +25,11 @@ fun SplashScreen(navController: NavController) {
     LaunchedEffect(Unit) {
         // 1.5s was dead time on every launch; the feed paints from cache as
         // soon as Home composes, so the splash only needs to cover the theme
-        // settling, not a fixed marketing beat.
-        delay(800)
+        // settling, not a fixed marketing beat. 800ms was still two to three
+        // frames' worth of a slow box just staring at a logo — App.onCreate
+        // starts the feed and the image loader before this route even loads,
+        // so 400ms is enough for the first Home frame to have something.
+        delay(400)
         navController.navigate("home") {
             popUpTo("splash") { inclusive = true }
         }

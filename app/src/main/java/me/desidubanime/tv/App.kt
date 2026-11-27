@@ -34,6 +34,15 @@ class App : Application(), ImageLoaderFactory {
         me.desidubanime.tv.data.ServiceLocator.appScope.launch {
             runCatching { me.desidubanime.tv.data.ServiceLocator.seenStore.firstRunAt() }
         }
+        // BUILD COIL'S LOADER OFF THE MAIN THREAD. Coil creates it lazily on the
+        // first poster request — i.e. inside Home's first composition — and the
+        // constructor opens the disk-cache journal and builds a dedicated
+        // OkHttp client. That was disk I/O sitting in the first frames of a
+        // cold start. Asking for it here just moves the construction onto the
+        // IO scope; the first AsyncImage then finds it ready.
+        me.desidubanime.tv.data.ServiceLocator.appScope.launch {
+            runCatching { coil.Coil.imageLoader(this@App) }
+        }
         // ANIMEDRIVE'S EPISODE PAGES NEED A BROWSER, AND THE DETAIL SCREEN
         // NEEDS THEM BEFORE THE PLAYER EXISTS.
         //

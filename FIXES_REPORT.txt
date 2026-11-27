@@ -1679,3 +1679,55 @@ times, focus latency and memory use are reasoned from the code (allocations
 removed, overdraw removed, no new per-frame work) and are NOT measured. The
 player path was left alone: it already runs DefaultRenderersFactory with
 decoder fallback, a 45 s/75 s forward buffer and a byte cap.
+
+================================================================
+O. LOG PANEL STALENESS + COLD START / BACKGROUND WORK
+================================================================
+
+1. THE LOG PANEL SHOWED STALE LINES
+The previous pass stopped DebugLog from copying its buffer on every log call
+unless something was subscribed. That left a hole: the published list only
+updated while a panel was open, so opening Settings (or the player's loading
+overlay) collected whatever had last been published and then froze on it —
+the resolve lines written in between never appeared.
+
+Fix, entirely inside DebugLog: a watcher collects `lines.subscriptionCount`
+(one suspended coroutine, process lifetime) and, on a 0 -> n transition — the
+precise moment a panel starts watching — re-publishes `snapshot()`. Nothing is
+copied per log line, and a panel that opens now always renders the current
+buffer, including lines written before it existed. The player's loading
+overlay benefits too: it used to show nothing until the NEXT log line arrived.
+
+`log()` also stopped using `String.format("[%6.2fs] %-9s %s", ...)`, which
+allocated a Formatter per line (dozens per resolved episode) and took the
+decimal separator from the device locale, so a log could read "1,20s" on some
+TVs. The hand-built line is byte-identical in layout and always uses a dot.
+
+2. COLD START
+- Coil's ImageLoader is now built on the IO scope in App.onCreate instead of
+  lazily inside Home's first composition. Its constructor opens the disk-cache
+  journal and builds a dedicated OkHttp client — disk I/O that used to sit in
+  the first frames of every launch.
+- The splash held for 800ms before Home. It is 400ms now: App.onCreate starts
+  the feed, the seen-store warm and the image loader before that route even
+  loads, so the extra 400ms was a logo on screen, not work.
+
+3. BACKGROUND WORK
+- EpisodeProbeStore wrote the whole probe file per probe: read, parse, merge,
+  sort 600 entries, serialise, temp-file + rename — and one detail open probes
+  three sources, the verifier probes several cards back to back. The loaded map
+  is now kept in memory and writes are coalesced into one flush per burst
+  (1.5s of quiet). Pruning reads the repository's in-memory map, so what the
+  viewer sees is unchanged; a probe lost to a kill is a refetch, which is what
+  this store already documented as its worst case.
+
+CHECKS
+- :app:compileDebugKotlin BUILD SUCCESSFUL
+- :app:searchCheck PASS - 19 checks
+- :app:assembleDebug BUILD SUCCESSFUL
+- versionCode 12 / versionName 1.2.9 unchanged; nothing published
+NOT VERIFIED: no adb/TV, so the panel fix is reasoned (subscription transition
+0 -> n, StateFlow replay of the refreshed value) and compiled, not watched on a
+television, and no cold-start timing was measured. One build attempt failed
+with a JVM native OOM on this PC (leftover Gradle/Kotlin daemons, hs_err log
+removed); the retry after `gradlew --stop` was green.

@@ -1,6 +1,12 @@
 package me.desidubanime.tv.data.cache
 
 import android.content.Context
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
@@ -44,31 +50,75 @@ class EpisodeProbeStore(private val context: Context) {
     private val file: File
         get() = File(context.filesDir, "episode_probes.json")
 
-    fun load(): Map<String, ProbeEntry> = synchronized(lock) {
-        runCatching {
-            if (!file.exists()) return emptyMap()
-            json.decodeFromString(SERIAL, file.readText())
-        }.getOrDefault(emptyMap())
-    }
+    /** Last contents read from or written to disk — avoids a read+parse per put(). */
+    private var known: Map<String, ProbeEntry>? = null
 
-    /** Merge + persist. Bounded, newest first, so a long-lived install stays small. */
+    /** Probes recorded since the last flush. */
+    private val pending = HashMap<String, ProbeEntry>()
+
+    private var flushJob: Job? = null
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    fun load(): Map<String, ProbeEntry> = synchronized(lock) { readLocked() }
+
+    /**
+     * Merge + persist.
+     *
+     * WRITES ARE COALESCED. One detail open probes up to three sources, and the
+     * verifier probes several cards back to back, and every single call used to
+     * re-read, re-parse, re-sort and re-serialise the whole 600-entry file —
+     * flash writes and a JSON parse per probe, on the same box that is decoding
+     * the video. The map is now kept in memory and the file is written once per
+     * burst. Pruning reads the repository's in-memory copy, so nothing the
+     * viewer sees depends on the file; a probe lost to a kill is a refetch.
+     */
     fun put(entries: Map<String, ProbeEntry>) {
         if (entries.isEmpty()) return
         synchronized(lock) {
+            pending.putAll(entries)
+            if (flushJob?.isActive != true) {
+                flushJob = scope.launch {
+                    delay(FLUSH_DELAY_MS)
+                    flush()
+                }
+            }
+        }
+    }
+
+    private fun readLocked(): Map<String, ProbeEntry> = known ?: runCatching {
+        if (!file.exists()) emptyMap() else json.decodeFromString(SERIAL, file.readText())
+    }.getOrDefault(emptyMap()).also { known = it }
+
+    private fun flush() {
+        synchronized(lock) {
+            if (pending.isEmpty()) return
+            val batch = HashMap(pending)
+            pending.clear()
             runCatching {
-                val merged = HashMap(load())
-                merged.putAll(entries)
+                val merged = HashMap(readLocked())
+                merged.putAll(batch)
+                // Bounded, newest first, so a long-lived install stays small.
                 val trimmed = merged.entries
                     .sortedByDescending { it.value.at }
                     .take(MAX_ENTRIES)
                     .associate { it.key to it.value }
-                val tmp = File(file.parentFile, file.name + ".tmp")
-                tmp.writeText(json.encodeToString(SERIAL, trimmed))
-                if (!tmp.renameTo(file)) {
-                    file.writeText(json.encodeToString(SERIAL, trimmed))
-                    tmp.delete()
-                }
+                write(trimmed)
+                known = trimmed
+            }.onFailure {
+                // Keep them for the next burst rather than losing the look.
+                pending.putAll(batch)
             }
+        }
+    }
+
+    private fun write(entries: Map<String, ProbeEntry>) {
+        val text = json.encodeToString(SERIAL, entries)
+        val tmp = File(file.parentFile, file.name + ".tmp")
+        tmp.writeText(text)
+        if (!tmp.renameTo(file)) {
+            file.writeText(text)
+            tmp.delete()
         }
     }
 
@@ -77,5 +127,8 @@ class EpisodeProbeStore(private val context: Context) {
 
         /** ~600 posts covers the visible catalogue several times over, at ~40 bytes each. */
         const val MAX_ENTRIES = 600
+
+        /** One write per burst, not per probe. */
+        const val FLUSH_DELAY_MS = 1_500L
     }
 }

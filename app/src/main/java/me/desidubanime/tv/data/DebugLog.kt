@@ -1,9 +1,14 @@
 package me.desidubanime.tv.data
 
 import android.util.Log
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 /**
  * In-app diagnostic log for the server-resolution path.
@@ -35,24 +40,45 @@ object DebugLog {
     /** Newest last. Collect for live updates while a resolve runs. */
     val lines: StateFlow<List<String>> = _lines.asStateFlow()
 
+    /**
+     * Publishes the buffer the moment a screen STARTS watching.
+     *
+     * [log] only materialises the list while something is subscribed (the
+     * alternative was copying 300 strings on every log call, which the resolve
+     * path makes dozens of times per episode). The catch is that a panel
+     * opened later would collect the last list published before it went
+     * unwatched — stale lines, the exact bug this watcher exists to fix.
+     *
+     * A subscription-count transition 0 -> n is precisely "a panel just
+     * opened", and it costs nothing while no panel is open: the collector sits
+     * suspended on a StateFlow and is never resumed by a log line.
+     */
+    private val watcher = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    init {
+        watcher.launch {
+            var wasWatched = false
+            _lines.subscriptionCount.collect { n ->
+                val watched = n > 0
+                if (watched && !wasWatched) _lines.value = snapshot()
+                wasWatched = watched
+            }
+        }
+    }
+
     @Synchronized
     fun log(area: String, message: String) {
         if (startedAt == 0L) startedAt = System.currentTimeMillis()
-        val t = (System.currentTimeMillis() - startedAt) / 1000.0
-        val line = String.format("[%6.2fs] %-9s %s", t, area, message)
+        val line = formatLine((System.currentTimeMillis() - startedAt) / 1000f, area, message)
         entries.addLast(line)
         while (entries.size > MAX) entries.removeFirst()
-        if (android.util.Log.isLoggable(TAG, Log.DEBUG)) Log.d(TAG, line)
-        // ONLY MATERIALISE WHEN SOMETHING IS WATCHING. This used to copy the
-        // whole 300-line buffer (plus a new immutable list) on EVERY log call,
-        // and the resolve path logs dozens of lines per episode — pure
-        // allocation churn for a panel nobody had open, which on a 1 GB box
-        // shows up as GC pauses during playback. The flow only feeds Settings
-        // and the player overlay, so subscription is the right gate.
+        if (Log.isLoggable(TAG, Log.DEBUG)) Log.d(TAG, line)
+        // ONLY MATERIALISE WHEN SOMETHING IS WATCHING — see [watcher] for how a
+        // panel that opens later still gets the current buffer.
         if (_lines.subscriptionCount.value > 0) _lines.value = entries.toList()
     }
 
-    /** Snapshot of the current buffer (for the crash handler). */
+    /** Snapshot of the current buffer (for the crash handler and the watcher). */
     @Synchronized
     fun snapshot(): List<String> = entries.toList()
 
@@ -61,5 +87,30 @@ object DebugLog {
         entries.clear()
         startedAt = 0L
         _lines.value = emptyList()
+    }
+
+    /**
+     * `[  1.20s] resolve   message`, built by hand.
+     *
+     * `String.format("[%6.2fs] %-9s %s", ...)` allocated a Formatter (and its
+     * parse state) per line — dozens per resolved episode — and rendered the
+     * decimal separator from the device locale, so the same log could read
+     * "1,20s" on a Hindi or European TV. This produces the identical layout
+     * with one StringBuilder and always a dot.
+     */
+    private fun formatLine(t: Float, area: String, message: String): String {
+        val centis = (t * 100f).roundToInt().coerceAtLeast(0)
+        val secs = centis / 100
+        val cents = centis % 100
+        val b = StringBuilder(message.length + area.length + 24)
+        b.append('[')
+        repeat(3 - secs.toString().length) { b.append(' ') }
+        b.append(secs).append('.')
+        if (cents < 10) b.append('0')
+        b.append(cents).append("s] ")
+        b.append(area)
+        repeat(9 - area.length) { b.append(' ') }
+        b.append(message)
+        return b.toString()
     }
 }
