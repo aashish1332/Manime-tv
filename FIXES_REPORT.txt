@@ -1734,3 +1734,60 @@ NOT VERIFIED: no adb/TV, so the panel fix is reasoned (subscription transition
 television, and no cold-start timing was measured. One build attempt failed
 with a JVM native OOM on this PC (leftover Gradle/Kotlin daemons, hs_err log
 removed); the retry after `gradlew --stop` was green.
+
+================================================================
+P. FEED MERGE ALLOCATIONS + PLAYER MEMORY CAP
+================================================================
+
+NO VERSION BUMP (12 / 1.2.9). Behaviour is unchanged everywhere: same
+patterns, same matching, same ordering, same buffer time budget.
+
+THE MERGE WAS COMPILING REGEXES BY THE THOUSAND
+Titles.clean() built five Regex("...") objects inline on every call, and
+baseAndSeason() four more, tokens()/squash() one each. The feed merge calls
+clean()/keys()/baseTokens() over every card several times per build (exact-key
+index, token index, season index, duplicate collapsing), so a 600-card merge
+was constructing and discarding tens of thousands of java.util.regex.Patterns
+and the Matchers behind them.
+- Every one of those patterns is now a `private val` in Titles, hoisted to the
+  object. Patterns are character-for-character identical (same flags), and
+  Pattern is immutable, so sharing them across the merge lane and the scrape
+  lanes is safe.
+- MEASURED (desktop JVM on this PC, 7 of the patterns, three passes over 600
+  cards): 12,600 Pattern.compile calls = 40.0 ms, 3.2 us each. That subset is
+  now zero per merge. A TV SoC is slower than this desktop and its JIT warms
+  up later, so the real per-merge saving there is larger; the merge lane is
+  off the UI thread, so this shows up as the feed settling sooner, not as
+  dropped frames.
+
+FEWER OBJECTS PER MERGE
+- attachKnownSources() copied EVERY card (`list.map { a.copy(...) }`) on every
+  merge, including the majority that already carried all three source links.
+  It now compares the six link fields plus sourcesResolved and copies only when
+  something actually changes — and returns the INPUT list when nothing changed,
+  so an equal feed no longer replaces the list under the grid.
+- mergeAd()/mergeTw() found the matched card with
+  `merged.indexOfFirst { it.id == hit.id }` inside the post loop: O(posts x
+  catalog), over 300k id comparisons per merge at 600 cards, and the feed
+  merges twice (AD then TW) per rebuild. Replaced with an id -> index map
+  built once per merge.
+- collapseDuplicates() walked both hot loops with withIndex(), allocating an
+  IndexedValue per card in each; both are plain index loops now.
+
+PLAYER: THE BUFFER CAP IS NOW TIED TO THE HEAP
+`isLowRamDevice` alone is not enough on a TV — many 2 GB boxes are not flagged
+low-RAM and still give the app a ~192 MB heap. setTargetBufferBytes now comes
+from forwardBufferBytes(lowRam): the same 32 MB / 64 MB split, hard-capped at a
+quarter of Runtime.maxMemory() with a 16 MB floor (below that a bursty host
+cannot bridge its dead patches). It can only ever shrink the buffer, never grow
+it, so a box that was fine is untouched: 192 MB heap -> 48 MB instead of 64.
+Everything else in the player is unchanged: 45s/75s (low-RAM 15s/45s) forward
+buffer, 0 back buffer on low RAM, decoder fallback renderer, network wake mode.
+
+CHECKS
+- :app:compileDebugKotlin BUILD SUCCESSFUL
+- :app:searchCheck PASS - 19 checks
+- :app:assembleDebug BUILD SUCCESSFUL
+NOT VERIFIED: no adb/TV, so nothing was played and no feed build was timed on a
+television. The 40 ms figure is a desktop-JVM measurement of the removed
+Pattern.compile calls, not a device frame-time or cold-start measurement.

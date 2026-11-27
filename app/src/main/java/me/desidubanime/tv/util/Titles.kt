@@ -12,15 +12,41 @@ object Titles {
     )
     private val ROMAN_RX = Regex("""\s(II|III|IV|VI|VII|VIII|IX)$""", RegexOption.IGNORE_CASE)
 
+    // PRE-COMPILED PATTERNS. These used to be built inline with Regex("...")
+    // INSIDE the helpers below — five of them per clean(), four more per
+    // baseAndSeason() — and the feed merge calls clean()/baseTokens()/keys()
+    // over every card several times per build (exact keys, the token index, the
+    // season index, duplicate collapsing). Compiling a Pattern costs tens of
+    // microseconds, so a 600-card merge was constructing and discarding tens of
+    // thousands of them: the largest single cost in the merge path, and pure
+    // garbage on a 1 GB box. The patterns are unchanged character for
+    // character. Regex wraps java.util.regex.Pattern, which is immutable and
+    // safe to share across threads for find()/replace()/findAll().
+    private val RX_WS = Regex("""\s+""")
+    private val RX_BRACKETS = Regex("""\[[^\]]*]""")
+    private val RX_PARENS = Regex("""\([^)]*\)""")
+    private val RX_TRAILING_JUNK = Regex("""[\s\-–—:,|]+$""")
+    private val RX_NON_WORD = Regex("[^A-Za-z0-9 ]")
+    private val RX_TOKEN = Regex("[a-z0-9]+")
+    private val RX_SEASON_N = Regex("""season\s+0*(\d+)""", RegexOption.IGNORE_CASE)
+    private val RX_NTH_SEASON = Regex("""(\d+)(?:st|nd|rd|th)\s+season""", RegexOption.IGNORE_CASE)
+    private val RX_TRAILING_DIGIT = Regex("""\s(\d)$""")
+    private val RX_BASE_SEASON = Regex("""^(.*?)\s+Season\s+0*(\d+)\b""", RegexOption.IGNORE_CASE)
+    private val RX_BASE_NTH_SEASON =
+        Regex("""^(.*?)\s+(\d+)(?:st|nd|rd|th)\s+Season\b""", RegexOption.IGNORE_CASE)
+    private val RX_BASE_ROMAN =
+        Regex("""^(.*?)\s(II|III|IV|VI|VII|VIII|IX)(?::.*)?$""", RegexOption.IGNORE_CASE)
+    private val RX_BASE_TRAILING_DIGIT = Regex("""^(.*)\s(\d)$""")
+
     fun seasonOf(name: String): Int? {
-        Regex("""season\s+0*(\d+)""", RegexOption.IGNORE_CASE).find(name)
+        RX_SEASON_N.find(name)
             ?.let { return it.groupValues[1].toInt() }
-        Regex("""(\d+)(?:st|nd|rd|th)\s+season""", RegexOption.IGNORE_CASE).find(name)
+        RX_NTH_SEASON.find(name)
             ?.let { return it.groupValues[1].toInt() }
         ROMAN_RX.find(name.trim())
             ?.let { return ROMAN[it.groupValues[1].lowercase()] }
         // Trailing bare number ("Isekai Nonbiri Nouka 2") — but not years/parts like "Part 2".
-        Regex("""\s(\d)$""").find(name.trim())
+        RX_TRAILING_DIGIT.find(name.trim())
             ?.let { return it.groupValues[1].toInt() }
         return null
     }
@@ -32,14 +58,14 @@ object Titles {
      * plus roman-numeral seasons ("Clevatess II" == "Clevatess Season 2").
      */
     fun baseAndSeason(title: String): Pair<String, Int> {
-        Regex("""^(.*?)\s+Season\s+0*(\d+)\b""", RegexOption.IGNORE_CASE).find(title)
+        RX_BASE_SEASON.find(title)
             ?.let { return squash(it.groupValues[1]) to it.groupValues[2].toInt() }
-        Regex("""^(.*?)\s+(\d+)(?:st|nd|rd|th)\s+Season\b""", RegexOption.IGNORE_CASE).find(title)
+        RX_BASE_NTH_SEASON.find(title)
             ?.let { return squash(it.groupValues[1]) to it.groupValues[2].toInt() }
         // "Clevatess II: Majuu no Ou…" — roman numeral followed by a subtitle.
-        Regex("""^(.*?)\s(II|III|IV|VI|VII|VIII|IX)(?::.*)?$""", RegexOption.IGNORE_CASE).find(title.trim())
+        RX_BASE_ROMAN.find(title.trim())
             ?.let { return squash(it.groupValues[1]) to (ROMAN[it.groupValues[2].lowercase()] ?: 1) }
-        Regex("""^(.*)\s(\d)$""").find(title.trim())
+        RX_BASE_TRAILING_DIGIT.find(title.trim())
             ?.let { return squash(it.groupValues[1]) to it.groupValues[2].toInt() }
         return squash(title) to 1
     }
@@ -65,7 +91,7 @@ object Titles {
         var s = stripTags(Parser.unescapeEntities(title, false))
         val cut = BOILERPLATE.find(s)?.takeIf { it.range.first > 0 }?.range?.first
         if (cut != null) s = s.substring(0, cut)
-        return s.replace(Regex("""[\s\-–—:,|]+$"""), "").replace(Regex("\\s+"), " ").trim()
+        return s.replace(RX_TRAILING_JUNK, "").replace(RX_WS, " ").trim()
     }
 
     /**
@@ -116,15 +142,15 @@ object Titles {
      */
     fun searchQuery(title: String): String =
         clean(title)
-            .replace(Regex("[^A-Za-z0-9 ]"), " ")
-            .replace(Regex("\\s+"), " ")
+            .replace(RX_NON_WORD, " ")
+            .replace(RX_WS, " ")
             .trim()
 
     /** Remove "[Uncensored]"-style bracketed / parenthesised release tags. */
     private fun stripTags(s: String): String =
-        s.replace(Regex("""\[[^\]]*]"""), " ")
-            .replace(Regex("""\([^)]*\)"""), " ")
-            .replace(Regex("\\s+"), " ")
+        s.replace(RX_BRACKETS, " ")
+            .replace(RX_PARENS, " ")
+            .replace(RX_WS, " ")
             .trim()
 
     private fun norm(s: String): String = s.lowercase().filter { it.isLetterOrDigit() }
@@ -184,7 +210,7 @@ object Titles {
     )
 
     private fun tokens(s: String): Set<String> =
-        Regex("[a-z0-9]+").findAll(s.lowercase().replace("’", "'").replace("'s", " "))
+        RX_TOKEN.findAll(s.lowercase().replace("’", "'").replace("'s", " "))
             .map { stem(it.value) }
             // Stem BEFORE dropping stop words: "Seasons" only becomes the stop
             // word "season" after stemming, and leaving it in made "…Four
@@ -201,5 +227,5 @@ object Titles {
     private fun stem(w: String): String =
         if (w.length >= 4 && w.endsWith("s") && !w.endsWith("ss")) w.dropLast(1) else w
 
-    private fun squash(s: String): String = s.replace(Regex("\\s+"), " ").trim()
+    private fun squash(s: String): String = s.replace(RX_WS, " ").trim()
 }

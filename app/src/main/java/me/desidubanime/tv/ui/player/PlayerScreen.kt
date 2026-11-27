@@ -758,6 +758,23 @@ private fun UpNextCard(
     }
 }
 
+/**
+ * Forward-buffer cap in bytes: the 32/64 MB split, HARD-CAPPED at a quarter of
+ * this process's heap.
+ *
+ * `isLowRamDevice` alone is not enough on a TV — plenty of 2 GB boxes are not
+ * flagged low-RAM and still hand the app a ~192 MB heap, where a 64 MB stream
+ * buffer alongside a 1080p decoder is exactly the pairing that gets the process
+ * killed mid-episode. This can only ever shrink the buffer, never grow it, and
+ * 16 MB is the floor: below that a bursty host cannot bridge its dead patches.
+ */
+private fun forwardBufferBytes(lowRam: Boolean): Int {
+    val heapMb = (Runtime.getRuntime().maxMemory() / (1024L * 1024L)).toInt()
+    val wantedMb = if (lowRam) 32 else 64
+    val mb = minOf(wantedMb, heapMb / 4).coerceAtLeast(16)
+    return mb * 1024 * 1024
+}
+
 /** Builds/rebuilds an ExoPlayer for the current stream and releases it on change/dispose. */@SuppressLint("UnsafeOptInUsageError")
 @Composable
 private fun rememberStreamPlayer(
@@ -829,7 +846,7 @@ private fun rememberStreamPlayer(
                     // The byte cap is the real memory guard on a 1-2 GB box.
                     // prioritizeTimeOverSizeThresholds stays false (default),
                     // so this cap wins over the time budget.
-                    .setTargetBufferBytes(if (lowRam) 32 * 1024 * 1024 else 64 * 1024 * 1024)
+                    .setTargetBufferBytes(forwardBufferBytes(lowRam))
                     // The back buffer is drawn from the same allocator as the
                     // forward buffer. A small one makes ◀ scrubs cheap; none at
                     // all on low-RAM boxes, where every megabyte belongs to

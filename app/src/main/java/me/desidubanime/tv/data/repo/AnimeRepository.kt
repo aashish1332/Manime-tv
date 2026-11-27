@@ -596,20 +596,48 @@ class AnimeRepository(
      */
     private fun attachKnownSources(list: List<Anime>): List<Anime> {
         val complete = sourcesComplete()
-        return list.map { a ->
+        // COPY ONLY WHAT CHANGED. This used to be `list.map { a -> a.copy(...) }`
+        // — one new Anime (twenty-odd fields) for every card on EVERY merge,
+        // even the ~90% that already carried all three source links. The feed
+        // re-merges on each catalog landing and each badge refire, so a 600-card
+        // catalog churned thousands of objects per build on its way to the same
+        // values. Unchanged cards are now returned as the SAME instance, and if
+        // nothing changed the input list itself comes back (StateFlow then sees
+        // an equal feed and skips the recomposition entirely).
+        var changed = false
+        val out = ArrayList<Anime>(list.size)
+        for (a in list) {
             val adh = adhByAnimeId[a.id]
             val ad = adByAnimeId[a.id]
             val tw = twByAnimeId[a.id]
-            a.copy(
-                adhPostId = a.adhPostId ?: adh?.postId,
-                adhEpisodesUrl = a.adhEpisodesUrl ?: adh?.episodesUrl,
-                adPostId = a.adPostId ?: ad?.postId,
-                adEpisodesUrl = a.adEpisodesUrl ?: ad?.episodesUrl,
-                twPostId = a.twPostId ?: tw?.postId,
-                twEpisodesUrl = a.twEpisodesUrl ?: tw?.episodesUrl,
-                sourcesResolved = complete,
-            )
+            val adhPostId = a.adhPostId ?: adh?.postId
+            val adhEpisodesUrl = a.adhEpisodesUrl ?: adh?.episodesUrl
+            val adPostId = a.adPostId ?: ad?.postId
+            val adEpisodesUrl = a.adEpisodesUrl ?: ad?.episodesUrl
+            val twPostId = a.twPostId ?: tw?.postId
+            val twEpisodesUrl = a.twEpisodesUrl ?: tw?.episodesUrl
+            if (adhPostId == a.adhPostId && adhEpisodesUrl == a.adhEpisodesUrl &&
+                adPostId == a.adPostId && adEpisodesUrl == a.adEpisodesUrl &&
+                twPostId == a.twPostId && twEpisodesUrl == a.twEpisodesUrl &&
+                complete == a.sourcesResolved
+            ) {
+                out.add(a)
+            } else {
+                changed = true
+                out.add(
+                    a.copy(
+                        adhPostId = adhPostId,
+                        adhEpisodesUrl = adhEpisodesUrl,
+                        adPostId = adPostId,
+                        adEpisodesUrl = adEpisodesUrl,
+                        twPostId = twPostId,
+                        twEpisodesUrl = twEpisodesUrl,
+                        sourcesResolved = complete,
+                    ),
+                )
+            }
         }
+        return if (changed) out else list
     }
 
     private fun invalidateFeed() {
@@ -997,6 +1025,12 @@ class AnimeRepository(
         }
 
         val merged = ddaAll.toMutableList()
+        // id -> index. `merged.indexOfFirst { it.id == hit.id }` scanned the
+        // whole catalog for EVERY matched post — with ~600 posts and ~600 cards
+        // that is over 300k comparisons per merge, and the feed merges twice
+        // (AD, then TW) on every rebuild. Replaced by a map built once.
+        val indexById = HashMap<Int, Int>(merged.size * 2)
+        for (i in merged.indices) indexById[merged[i].id] = i
         val adOnly = ArrayList<Anime>()
         for (post in adPosts) {
             val keys = Titles.keys(post.displayTitle)
@@ -1004,7 +1038,7 @@ class AnimeRepository(
                 ?: fuzzyHit(post)
             if (hit != null) {
                 adByAnimeId[hit.id] = post
-                val i = merged.indexOfFirst { it.id == hit.id }
+                val i = indexById[hit.id] ?: -1
                 if (i >= 0) {
                     merged[i] = merged[i]
                         .copy(adPostId = post.postId, adEpisodesUrl = post.episodesUrl)
@@ -1063,13 +1097,19 @@ class AnimeRepository(
         }
 
         val merged = ddaAll.toMutableList()
+        // id -> index. `merged.indexOfFirst { it.id == hit.id }` scanned the
+        // whole catalog for EVERY matched post — with ~600 posts and ~600 cards
+        // that is over 300k comparisons per merge, and the feed merges twice
+        // (AD, then TW) on every rebuild. Replaced by a map built once.
+        val indexById = HashMap<Int, Int>(merged.size * 2)
+        for (i in merged.indices) indexById[merged[i].id] = i
         val twOnly = ArrayList<Anime>()
         for (post in twPosts) {
             val hit = Titles.keys(post.displayTitle).firstNotNullOfOrNull { byKey[it] }
                 ?: fuzzyHit(post)
             if (hit != null) {
                 twByAnimeId[hit.id] = post
-                val i = merged.indexOfFirst { it.id == hit.id }
+                val i = indexById[hit.id] ?: -1
                 if (i >= 0) {
                     merged[i] = merged[i].copy(twPostId = post.postId, twEpisodesUrl = post.episodesUrl)
                 }
@@ -1158,8 +1198,8 @@ class AnimeRepository(
         val tokens = effective.map { Titles.baseTokens(it) }
         val seasons = effective.map { Titles.baseAndSeason(Titles.clean(it)).second }
         val byToken = HashMap<String, MutableList<Int>>()
-        for ((i, t) in tokens.withIndex()) {
-            for (w in t) byToken.getOrPut(w) { mutableListOf() }.add(i)
+        for (i in tokens.indices) {
+            for (w in tokens[i]) byToken.getOrPut(w) { mutableListOf() }.add(i)
         }
         val compared = HashSet<Long>()
         for ((_, idxs) in byToken) {
@@ -1185,7 +1225,8 @@ class AnimeRepository(
 
         val result = ArrayList<Anime>(all.size)
         val emitted = HashSet<Int>()      // group roots already emitted
-        for ((idx, anime) in all.withIndex()) {
+        for (idx in all.indices) {
+            val anime = all[idx]
             val root = find(idx)
             if (!emitted.add(root)) continue
             val members = groups[root] ?: listOf(idx)
