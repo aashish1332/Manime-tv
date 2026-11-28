@@ -51,21 +51,15 @@ class DetailViewModel : ViewModel() {
         viewModelScope.launch {
             runCatching {
                 val anime = repo.anime(animeId)
-                val eps = repo.episodes(animeId)
-                // NEW badges on episodes above the highest one the user has
-                // PLAYED (not merely seen listed) — they stay visible until
-                // that episode is actually watched, so "which ones are new"
-                // survives multiple visits and multi-episode drops. First-ever
-                // open records a baseline instead of flooding a fresh install.
-                val maxNow = eps.maxOfOrNull { it.numberInt } ?: 0
+                // Read once, BEFORE the episode fetch: the first source can
+                // answer while the slow lanes are still running, and both the
+                // NEW badges and the resume state are built from this.
                 // SeenStore is a JSON file on disk, and viewModelScope launches
                 // on Main: read it (and write the first-run baseline) on IO, or
                 // every detail open pays a disk read/write in front of its
                 // first frame.
                 val lastSeen = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    val prev = seen.lastSeen(animeId)
-                    if (prev == null && maxNow > 0) seen.setLastSeen(animeId, maxNow)
-                    prev
+                    seen.lastSeen(animeId)
                 }
                 // Resume state: the Continue Watching entry for THIS anime tells
                 // us which episode was part-watched and how far in. Only one
@@ -76,21 +70,47 @@ class DetailViewModel : ViewModel() {
                     me.desidubanime.tv.data.ServiceLocator.watchHistory.entries
                         .first().firstOrNull { it.animeId == animeId }
                 }.getOrNull()
-                val partWatched = latest
-                    ?.takeIf { it.progress in 0.02f..0.95f && it.episodeIndex in eps.indices }
-                resumePositions = partWatched
-                    ?.let { mapOf(it.episodeIndex to it.positionMs) }
-                    .orEmpty()
-                DetailData(
-                    anime = anime,
-                    episodes = eps,
-                    newAboveEpisode = lastSeen?.takeIf { maxNow > it },
-                    progress = latest
-                        ?.takeIf { it.episodeIndex in eps.indices }
-                        ?.let { mapOf(it.episodeIndex to it.progress) }
-                        .orEmpty(),
-                    resumeIndex = partWatched?.episodeIndex,
-                )
+
+                /** The page as it looks with the episodes known RIGHT NOW. */
+                fun pageOf(eps: List<Episode>, seenBefore: Int?): DetailData {
+                    val maxNow = eps.maxOfOrNull { it.numberInt } ?: 0
+                    val partWatched = latest
+                        ?.takeIf { it.progress in 0.02f..0.95f && it.episodeIndex in eps.indices }
+                    resumePositions = partWatched
+                        ?.let { mapOf(it.episodeIndex to it.positionMs) }
+                        .orEmpty()
+                    return DetailData(
+                        anime = anime,
+                        episodes = eps,
+                        newAboveEpisode = seenBefore?.takeIf { maxNow > it },
+                        progress = latest
+                            ?.takeIf { it.episodeIndex in eps.indices }
+                            ?.let { mapOf(it.episodeIndex to it.progress) }
+                            .orEmpty(),
+                        resumeIndex = partWatched?.episodeIndex,
+                    )
+                }
+
+                // AnimeDubHindi answers in about a second; the AnimeDrive page
+                // can only be read through the WebView (up to its 25 s budget)
+                // and T4A costs one page per episode. Publishing the first
+                // source's list here means the grid, the Play button and the
+                // episode tiles are usable immediately instead of after the
+                // whole fan-out; the merged list replaces this a moment later.
+                val eps = repo.episodes(animeId) { partial ->
+                    if (loadedId == animeId && partial.isNotEmpty()) {
+                        _state.value = UiState.Success(pageOf(partial, lastSeen))
+                    }
+                }
+                // First-ever open records a baseline instead of flooding a
+                // fresh install with NEW badges.
+                val maxNow = eps.maxOfOrNull { it.numberInt } ?: 0
+                if (lastSeen == null && maxNow > 0) {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        seen.setLastSeen(animeId, maxNow)
+                    }
+                }
+                pageOf(eps, lastSeen)
             }.onSuccess { data ->
                 _state.value = UiState.Success(data)
                 // Season list arrives late (it needs cross-site searches) —

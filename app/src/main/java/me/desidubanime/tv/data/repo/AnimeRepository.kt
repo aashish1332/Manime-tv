@@ -1602,14 +1602,28 @@ class AnimeRepository(
      * DDA episodes get hub quality links attached by number; episodes that only
      * exist on ADH yet are appended with a blank watchUrl (hub servers only).
      */
-    suspend fun episodes(animeId: Int): List<Episode> = withContext(Dispatchers.IO) {
+    /**
+     * [onPartial] is called with an EPISODE LIST THAT IS ALREADY COMPLETE FOR
+     * THE PRIMARY SOURCE as soon as AnimeDubHindi's page parses, before the
+     * slow lanes are awaited. The detail screen paints from it instead of
+     * holding a spinner for the whole fan-out (see [episodesUncached]). The
+     * final list — every source merged — is still what this returns, so
+     * callers that only care about the result (the player) pass nothing.
+     */
+    suspend fun episodes(
+        animeId: Int,
+        onPartial: (List<Episode>) -> Unit = {},
+    ): List<Episode> = withContext(Dispatchers.IO) {
         episodesCache[animeId].fresh(EPISODES_TTL_MS)?.let { return@withContext it }
         // Click-time (detail open / Continue Watching -> player): holds the gate
         // so the sweeps stop competing for connections while this resolves.
-        InteractionGate.priority { episodesUncached(animeId) }
+        InteractionGate.priority { episodesUncached(animeId, onPartial) }
     }
 
-    private suspend fun episodesUncached(animeId: Int): List<Episode> = withContext(Dispatchers.IO) {
+    private suspend fun episodesUncached(
+        animeId: Int,
+        onPartial: (List<Episode>) -> Unit = {},
+    ): List<Episode> = withContext(Dispatchers.IO) {
         coroutineScope {
             // TW-only anime (id <= -TW_ID_OFFSET): fetch from ToonWorld4All only.
             if (animeId <= -TW_ID_OFFSET) {
@@ -1660,7 +1674,6 @@ class AnimeRepository(
                     runCatching { anime(animeId) }.getOrNull()
                     adhByAnimeId[animeId]
                 }
-            var hubDeferred = adhInfo?.let { info -> async { adhEpisodePage(info.episodesUrl) } }
 
             // No ADH match known yet? Search RIGHT NOW on detail open — even
             // when DDA has episodes. (Old bug: the fallback only ran when DDA
@@ -1683,9 +1696,61 @@ class AnimeRepository(
                         animeCache.remove(animeId) // next anime() rebuilds with the link
                         invalidateFeed()           // and the card gets its ADH badge
                     }
-                    hubDeferred = adhInfo?.let { info -> async { adhEpisodePage(info.episodesUrl) } }
                 }
             }
+
+            // ---- ANIMEDUBHINDI FIRST, ON ITS OWN ----
+            // This is the only source that answers plain HTTP, and it is the
+            // one every card is built from, so its page is fetched and parsed
+            // by itself and handed straight to [onPartial]. Everything below
+            // (AnimeDrive's WebView page, one T4A page per episode) can take
+            // seconds to tens of seconds; making the episode grid wait for
+            // them is what "the detail page takes too long" was. Awaiting ADH
+            // here instead of inside an async also means the first paint is
+            // not queued behind the on-demand AD/TW searches further down.
+            val adhPage = adhInfo?.let { info -> adhEpisodePage(info.episodesUrl) }
+            val hub = adhPage?.episodes.orEmpty()
+                .filter { it.number in 1..MAX_HUB_EPISODE_NUMBER }
+                .map { ep ->
+                    HubEpisode(
+                        number = ep.number,
+                        links = ep.links.filter { it.hoster in STREAMABLE_HOSTERS },
+                    )
+                }.filter { it.links.isNotEmpty() }
+
+            /**
+             * Merge every source's links per episode number: the first list
+             * wins, later sources only add links this episode does not already
+             * have. The key INCLUDES the source (see [linkKey]) — both sites
+             * serve HubCloud 720p and both files are real.
+             */
+            fun mergeEpisodes(vararg lists: List<HubEpisode>): List<Episode> {
+                val byNumber = HashMap<Int, List<HubLink>>()
+                for (list in lists) {
+                    for (h in list) {
+                        val existing = byNumber[h.number]
+                        byNumber[h.number] = if (existing == null) {
+                            h.links
+                        } else {
+                            val existingKeys = existing.map { linkKey(it) }.toSet()
+                            existing + h.links.filter { linkKey(it) !in existingKeys }
+                        }
+                    }
+                }
+                return byNumber.entries.sortedBy { it.key }.map { (num, links) ->
+                    Episode(
+                        id = -(animeId.hashCode() * 1000 + num),
+                        number = "Episode $num",
+                        numberInt = num,
+                        title = "",
+                        thumbnail = "",
+                        hubLinks = links,
+                    )
+                }
+            }
+
+            // Paint what ADH proved, NOW.
+            if (hub.isNotEmpty()) onPartial(mergeEpisodes(hub))
 
             // AnimeDrive info — read AFTER the ADH warm-up above, plus its own
             // on-demand search so an AD post outside the merge window still
@@ -1726,15 +1791,6 @@ class AnimeRepository(
             // ToonWorld4All gets the same on-demand treatment.
             // (Moved ABOVE the awaits — see the ADH block comment.)
 
-            val adhPage = hubDeferred?.await()
-            val hub = adhPage?.episodes.orEmpty()
-                .filter { it.number in 1..MAX_HUB_EPISODE_NUMBER }
-                .map { ep ->
-                    HubEpisode(
-                        number = ep.number,
-                        links = ep.links.filter { it.hoster in STREAMABLE_HOSTERS },
-                    )
-                }.filter { it.links.isNotEmpty() }
             val adPage = adHubDeferred?.await()
             val adHub = adPage?.episodes.orEmpty()
                 .filter { it.number in 1..MAX_HUB_EPISODE_NUMBER }
@@ -1770,49 +1826,12 @@ class AnimeRepository(
                 me.desidubanime.tv.data.DebugLog.log("episodes", "TW: ${twHub.size} episodes (${twHub.map { it.number }.joinToString(",")})")
             }
 
-            // Merge hub links per episode: ADH links first (source priority
-            // ADH > AD), then AD's.
-            //
-            // The dedup key INCLUDES the source. It used to be (quality, hoster)
-            // only, which silently threw away every AnimeDrive link whose
-            // quality+hoster already existed on ADH — both sites serve HubCloud
-            // 720p, so the user only ever saw ONE site's HubCloud servers and
-            // had no way to fall back to the other when a link was dead.
-            val hubByNumber = HashMap<Int, List<HubLink>>()
-            for (h in hub) hubByNumber[h.number] = h.links
-            for (h in adHub) {
-                val existing = hubByNumber[h.number]
-                if (existing == null) {
-                    hubByNumber[h.number] = h.links
-                } else {
-                    val existingKeys = existing.map { linkKey(it) }.toSet()
-                    hubByNumber[h.number] = existing + h.links.filter { linkKey(it) !in existingKeys }
-                }
-            }
-            for (h in twHub) {
-                val existing = hubByNumber[h.number]
-                if (existing == null) {
-                    hubByNumber[h.number] = h.links
-                } else {
-                    val existingKeys = existing.map { linkKey(it) }.toSet()
-                    hubByNumber[h.number] = existing + h.links.filter { linkKey(it) !in existingKeys }
-                }
-            }
-
             // EVERY source's links for a number become that episode's
             // servers: AnimeDubHindi first (its parse order), then AnimeDrive,
             // then ToonWorld4All. A number only T4A carries is still a real
             // episode — its rows are marked "· unlock" in the menu, never hidden.
-            val merged = hubByNumber.entries.sortedBy { it.key }.map { (num, links) ->
-                Episode(
-                    id = -(animeId.hashCode() * 1000 + num),
-                    number = "Episode $num",
-                    numberInt = num,
-                    title = "",
-                    thumbnail = "",
-                    hubLinks = links,
-                )
-            }
+            // (The dedup key includes the source — see [mergeEpisodes]/[linkKey].)
+            val merged = mergeEpisodes(hub, adHub, twHub)
             merged.also {
                 // NEVER cache an empty list — a transient miss on a fresh
                 // upload would otherwise stick as "0 episodes" for the TTL.
