@@ -125,6 +125,13 @@ class AdhScraper(private val settings: AppSettings) {
         val html = try {
             get(client, url)
         } catch (e: Exception) {
+            // Say WHY, not just that it failed. "0 episodes" on a TV with no adb
+            // is unreadable without this line: a dead edge IP surfaces here as
+            // SocketTimeoutException("Connect timed out"), a challenge as a 403.
+            me.desidubanime.tv.data.DebugLog.log(
+                "ADH-scrape",
+                "episode page unreadable (${e.javaClass.simpleName}: ${e.message}) ${url.substringAfterLast("/")}",
+            )
             return AdhEpisodePage(emptyList(), ok = false)
         }
         // An interstitial is not an empty season. Reporting it as one would let

@@ -57,7 +57,20 @@ object Network {
                 maxRequestsPerHost = 12
             },
         )
-        .connectTimeout(20, TimeUnit.SECONDS)
+        // SIX SECONDS, NOT TWENTY — see [CONNECT_TIMEOUT_S]. A Cloudflare
+        // hostname resolves to several anycast edges and, on some ISP routes,
+        // one of them accepts no TCP at all: measured live 2026-11-28 on the
+        // user's own connection, `new.adhlinks.com` resolves to
+        // 172.67.189.185 (SYN blackholed) and 104.21.65.94 (fine), and OkHttp
+        // connects to whichever the resolver listed first. With a 20 s connect
+        // timeout the first request of every session sat on the dead edge for
+        // 20 s and only then retried the good one (2502 ms when it picked the
+        // good edge, 22197 ms when it picked the dead one, same URL, same
+        // minute). Stacked with the 200 KB body that is past the 35 s call
+        // timeout, which is how every card ended up with 0 episodes instead of
+        // slow ones. Six seconds abandons a dead edge and leaves room for the
+        // retry: 804 ms / 6072 ms on the same two edges.
+        .connectTimeout(CONNECT_TIMEOUT_S, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
         .callTimeout(35, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
@@ -90,7 +103,7 @@ object Network {
         // dead mirror used to hold the whole launch for the 35s call timeout.
         // 20s is past any healthy response on these sites and keeps a dead one
         // from owning the spinner.
-        .connectTimeout(12, TimeUnit.SECONDS)
+        .connectTimeout(CONNECT_TIMEOUT_S, TimeUnit.SECONDS)
         .readTimeout(18, TimeUnit.SECONDS)
         .callTimeout(20, TimeUnit.SECONDS)
         .build()
@@ -122,7 +135,7 @@ object Network {
                 maxRequestsPerHost = 8
             },
         )
-        .connectTimeout(15, TimeUnit.SECONDS)
+        .connectTimeout(CONNECT_TIMEOUT_S, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .build()
 
@@ -144,9 +157,25 @@ object Network {
             maxRequests = 4
             maxRequestsPerHost = 2
         })
-        .connectTimeout(20, TimeUnit.SECONDS)
+        .connectTimeout(CONNECT_TIMEOUT_S, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
         .callTimeout(35, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .build()
+
+    /**
+     * How long ONE address of a host may take to accept a connection.
+     *
+     * Every lane uses the same value, and it is deliberately short: these
+     * sites sit behind anycast Cloudflare, where a hostname has several edges
+     * and a broken route to ONE of them is a property of the viewer's ISP, not
+     * of the site. OkHttp tries the resolved addresses in order and moves on
+     * only after this timeout, so the number is also the price of that dead
+     * edge — 20 s per host, per connection, on a network where a healthy edge
+     * answers in 2.5 s. [retryOnConnectionFailure] then takes the next one. A
+     * healthy connect is well under a second even on a TV's Wi-Fi; anything
+     * near six is a dead or heavily congested edge, and waiting longer only
+     * spends the caller's call timeout that the real download needs.
+     */
+    private const val CONNECT_TIMEOUT_S = 6L
 }
