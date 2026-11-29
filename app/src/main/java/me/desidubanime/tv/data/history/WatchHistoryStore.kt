@@ -20,6 +20,14 @@ data class WatchEntry(
     val posterUrl: String,
     val episodeIndex: Int,
     val episodeLabel: String,
+    /**
+     * Episode NUMBER (1, 2, 3…) — what resume actually matches on.
+     * [episodeIndex] is a position in the list that was on screen when the
+     * entry was written; a fresh merge can gain an episode (a source that
+     * failed last time), which shifts every index after it. Saved entries from
+     * older builds have no number (0), so resume falls back to the index.
+     */
+    val episodeNumber: Int = 0,
     val positionMs: Long = 0,
     val durationMs: Long = 0,
     val updatedAt: Long = 0,

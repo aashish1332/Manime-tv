@@ -16,6 +16,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import me.desidubanime.tv.data.model.Episode
 import me.desidubanime.tv.player.PlaybackSession
@@ -123,6 +124,9 @@ private fun android.content.Context.findActivity(): MainActivity? {
     return null
 }
 
+/** How long resume waits for ADH's list before falling back to the full merge. */
+private const val RESUME_FIRST_ANSWER_MS = 3_500L
+
 private object Routes {
     const val SPLASH = "splash"
     const val HOME = "home"
@@ -163,28 +167,112 @@ private fun AppNav() {
                 onResumeWatch = { entry ->
                     // Rebuild the playlist for this anime, then jump straight into
                     // the saved episode at the saved position.
+                    //
+                    // The episode list is SCRAPED, so this takes a moment on a
+                    // cold process and can fail outright. Both used to be
+                    // silent — the press resolved nothing and the card looked
+                    // dead. A toast now acknowledges the press, a second one
+                    // reports a failure, and the reason goes to Settings →
+                    // Server log.
+                    activity?.let { ctx ->
+                        Toast.makeText(ctx, "Opening ${entry.episodeLabel}…", Toast.LENGTH_SHORT).show()
+                    }
                     scope.launch {
-                        runCatching {
-                            val repo = me.desidubanime.tv.data.ServiceLocator.repository
-                            val episodes = repo.episodes(entry.animeId)
-                            if (episodes.isNotEmpty()) {
-                                val index = entry.episodeIndex.coerceIn(episodes.indices)
-                                PlaybackSession.set(
-                                    entry.animeId,
-                                    entry.animeTitle,
-                                    entry.posterUrl,
-                                    episodes,
-                                    index,
-                                )
-                                PlaybackSession.resumePositionMs = entry.positionMs
-                                // Restore the server/quality/language that was
-                                // playing when the app closed.
-                                entry.serverLabel?.let { PlaybackSession.preferredServerLabel = it }
-                                entry.audioLang?.let { PlaybackSession.preferredAudioLang = it }
-                                entry.subLang?.let { PlaybackSession.preferredSubLang = it }
-                                entry.videoHeight?.let { PlaybackSession.preferredVideoHeight = it }
-                                nav.navigate(Routes.player(index))
+                        val startedAt = System.currentTimeMillis()
+                        // ROOT CAUSE OF THE DEAD CARD: episodes() resolves the
+                        // whole fan-out — AnimeDubHindi, then AnimeDrive's page
+                        // through an offscreen WebView (up to 25 s) and one
+                        // ToonWorld4All page PER EPISODE — and resume was the
+                        // one caller that waited for all of it before
+                        // navigating anywhere. The detail screen was taught to
+                        // paint the first source (onPartial); resume never was.
+                        // It now takes the same first answer: as soon as ADH
+                        // lists the saved episode, the player opens, while the
+                        // remaining lanes finish in the background so their
+                        // servers can be folded in afterwards.
+                        val firstAnswer = kotlinx.coroutines.CompletableDeferred<List<Episode>>()
+                        val full = async {
+                            runCatching {
+                                me.desidubanime.tv.data.ServiceLocator.repository
+                                    .episodes(entry.animeId) { partial ->
+                                        val wanted = entry.episodeNumber
+                                        if (partial.isNotEmpty() &&
+                                            (wanted == 0 || partial.any { it.numberInt == wanted })
+                                        ) {
+                                            firstAnswer.complete(partial)
+                                        }
+                                    }
                             }
+                        }
+                        val quick = kotlinx.coroutines.withTimeoutOrNull(RESUME_FIRST_ANSWER_MS) {
+                            firstAnswer.await()
+                        }
+                        // The full merge is NOT cancelled when the first answer
+                        // wins: it keeps running and its servers are folded
+                        // into the episode that is playing (see the log at the
+                        // end of this block).
+                        val attempt = if (quick != null) null else full.await()
+                        val episodes = quick ?: attempt?.getOrNull().orEmpty()
+                        if (episodes.isEmpty()) {
+                            val why = attempt?.exceptionOrNull()?.message ?: "the sites listed no episodes"
+                            me.desidubanime.tv.data.DebugLog.log(
+                                "resume",
+                                "no episodes for ${entry.animeTitle} (#${entry.animeId}): $why",
+                            )
+                            activity?.let { ctx ->
+                                Toast.makeText(
+                                    ctx,
+                                    "Couldn't open ${entry.animeTitle} — $why",
+                                    Toast.LENGTH_LONG,
+                                ).show()
+                            }
+                            return@launch
+                        }
+                        // Match the saved EPISODE NUMBER, not its position: a
+                        // fresh merge can gain an episode (a source that failed
+                        // when the entry was written), which shifts every index
+                        // after it and resumed the wrong episode. Entries
+                        // written by older builds carry no number (0) and fall
+                        // back to the index they were saved with.
+                        val index = episodes.indexOfFirst { it.numberInt == entry.episodeNumber }
+                            .takeIf { it >= 0 }
+                            ?: entry.episodeIndex.coerceIn(episodes.indices)
+                        PlaybackSession.set(
+                            entry.animeId,
+                            entry.animeTitle,
+                            entry.posterUrl,
+                            episodes,
+                            index,
+                        )
+                        PlaybackSession.resumePositionMs = entry.positionMs
+                        // Restore the server/quality/language that was
+                        // playing when the app closed.
+                        entry.serverLabel?.let { PlaybackSession.preferredServerLabel = it }
+                        entry.audioLang?.let { PlaybackSession.preferredAudioLang = it }
+                        entry.subLang?.let { PlaybackSession.preferredSubLang = it }
+                        entry.videoHeight?.let { PlaybackSession.preferredVideoHeight = it }
+                        me.desidubanime.tv.data.DebugLog.log(
+                            "resume",
+                            "${entry.animeTitle} ep ${entry.episodeNumber} -> index $index " +
+                                "of ${episodes.size} (${if (quick != null) "ADH first answer" else "full merge"}, " +
+                                "${System.currentTimeMillis() - startedAt}ms) @ ${entry.positionMs}ms",
+                        )
+                        nav.navigate(Routes.player(index))
+                        // AnimeDrive and ToonWorld4All answer later than ADH.
+                        // Wait for them and fold their extra links into the
+                        // episode already playing — the same servers the
+                        // detail page offers, without making the viewer wait
+                        // on Home for them.
+                        if (quick != null) {
+                            val merged = full.await().getOrNull().orEmpty()
+                            val added = PlaybackSession.foldExtraServers(entry.animeId, merged)
+                            me.desidubanime.tv.data.DebugLog.log(
+                                "resume",
+                                "full merge: ${merged.size} eps, " +
+                                    (added?.let { "+$it servers folded" }
+                                        ?: "playlist moved on — not folded") +
+                                    " (${System.currentTimeMillis() - startedAt}ms)",
+                            )
                         }
                     }
                 },

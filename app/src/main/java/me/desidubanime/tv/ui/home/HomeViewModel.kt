@@ -136,10 +136,23 @@ class HomeViewModel : ViewModel() {
      */
     private var lastPublished: HomeFeed? = null
 
+    /** When the current repo call started — the "home" timing lines read this. */
+    private var loadStartedAt = 0L
+
     private fun publish(feed: HomeFeed) {
-        if (feed == lastPublished) return
+        val took = if (loadStartedAt > 0) System.currentTimeMillis() - loadStartedAt else -1L
+        if (feed == lastPublished) {
+            // Visible on the TV in Settings → Server log: proves a return to
+            // Home cost a feed build but no repaint.
+            me.desidubanime.tv.data.DebugLog.log("home", "feed unchanged after ${took}ms — no repaint")
+            return
+        }
         lastPublished = feed
         _state.value = UiState.Success(feed)
+        me.desidubanime.tv.data.DebugLog.log(
+            "home",
+            "feed painted in ${took}ms (${feed.all.size} cards) — grid rebuilt",
+        )
     }
 
     /**
@@ -174,6 +187,7 @@ class HomeViewModel : ViewModel() {
 
     fun refresh() {
         refreshJob?.cancel()
+        loadStartedAt = System.currentTimeMillis()
         refreshJob = viewModelScope.launch {
             runCatching { tracked { repo.homeFeed() } }
                 .onSuccess { publish(it) }
@@ -188,6 +202,7 @@ class HomeViewModel : ViewModel() {
     fun refreshNow() {
         if (_feedLoading.value) return
         refreshJob?.cancel()
+        loadStartedAt = System.currentTimeMillis()
         refreshJob = viewModelScope.launch {
             runCatching { tracked { repo.refreshHomeFeed() } }
                 .onSuccess { publish(it) }
@@ -204,6 +219,7 @@ class HomeViewModel : ViewModel() {
     fun load() {
         val hadData = _state.value is UiState.Success
         if (!hadData) _state.value = UiState.Loading
+        loadStartedAt = System.currentTimeMillis()
         viewModelScope.launch {
             if (!hadData) {
                 repo.cachedFeed()?.let { cached ->

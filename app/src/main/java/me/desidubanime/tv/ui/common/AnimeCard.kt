@@ -53,14 +53,18 @@ fun AnimeCard(
     /** Ribbon text — "NEW" for releases, "NEW EPISODE" for fresh uploads. */
     badgeText: String = "NEW",
 ) {
-    var focused by remember { mutableStateOf(false) }
+    // A MutableState, not a local `var`: the poster, the scrim and the source
+    // badges must not recompose when the ring moves. Only [CardTitle] reads it,
+    // so a D-pad move now repaints the title instead of re-running this whole
+    // tile (24 of them per screenful, every focus step).
+    val focused = remember { mutableStateOf(false) }
     Card(
         onClick = onClick,
         // Fill the grid cell (rows pass a width themselves); keeps the grid
         // edge-to-edge instead of leaving gutters beside fixed-width cards.
         modifier = modifier
             .fillMaxWidth()
-            .onFocusChanged { focused = it.isFocused },
+            .onFocusChanged { focused.value = it.isFocused },
         border = CardDefaults.border(
             focusedBorder = Border(
                 border = androidx.compose.foundation.BorderStroke(3.dp, Primary),
@@ -131,16 +135,37 @@ fun AnimeCard(
                 modifier = Modifier.align(Alignment.BottomStart),
             )
         }
-        MarqueeText(
+        CardTitle(
             text = anime.title,
-            active = focused,
-            style = MaterialTheme.typography.bodySmall,
-            color = if (focused) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
-            fontWeight = FontWeight.SemiBold,
+            focused = focused,
             maxLines = 2,
             modifier = Modifier.fillMaxWidth().padding(8.dp),
         )
     }
+}
+
+/**
+ * The caption under a poster, and the ONLY part of a tile that depends on
+ * focus. Kept as its own composable so a focus change recomposes this text
+ * instead of the card's image and overlays.
+ */
+@Composable
+private fun CardTitle(
+    text: String,
+    focused: androidx.compose.runtime.MutableState<Boolean>,
+    maxLines: Int,
+    modifier: Modifier = Modifier,
+) {
+    val isFocused = focused.value
+    MarqueeText(
+        text = text,
+        active = isFocused,
+        style = MaterialTheme.typography.bodySmall,
+        color = if (isFocused) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+        fontWeight = FontWeight.SemiBold,
+        maxLines = maxLines,
+        modifier = modifier,
+    )
 }
 
 /** Small NEW ribbon pinned to a poster corner. */

@@ -107,7 +107,15 @@ object UpdateManager {
             val prefs = readPrefs()
             val last = prefs["lastCheckMs"]?.jsonPrimitive?.longOrNull ?: 0L
             val skipped = prefs["skippedTag"]?.jsonPrimitive?.contentOrNull
-            if (System.currentTimeMillis() - last < AUTO_CHECK_INTERVAL_MS) {
+            val checkedVersion = prefs["lastCheckVersion"]?.jsonPrimitive?.contentOrNull
+            // The quiet window is only trustworthy for the version that opened
+            // it. Right after an update the cached release body still describes
+            // the PREVIOUS build, so a box that had just installed 1.3.0 kept
+            // answering "latest = 1.3.0" for six hours even though 1.3.1 was
+            // already published. A different installed version therefore means
+            // the window is void: go to the network.
+            val sameBuild = checkedVersion == null || checkedVersion == versionName
+            if (sameBuild && System.currentTimeMillis() - last < AUTO_CHECK_INTERVAL_MS) {
                 // Within the quiet window: still honour a release we already
                 // know about from the cached body.
                 offerFromCache(skipped)
@@ -320,6 +328,7 @@ object UpdateManager {
 
     private fun markChecked() = writePrefs {
         it["lastCheckMs"] = kotlinx.serialization.json.JsonPrimitive(System.currentTimeMillis())
+        it["lastCheckVersion"] = kotlinx.serialization.json.JsonPrimitive(versionName)
     }
 
     private fun saveSkippedTag(tag: String) = writePrefs {

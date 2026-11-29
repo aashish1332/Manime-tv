@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -70,6 +71,19 @@ fun HomeScreen(
     onOpenTwAnime: () -> Unit = {},
     vm: HomeViewModel = viewModel(),
 ) {
+    // TIMING, readable on the TV itself (Settings → Server log): how long Home
+    // took from entering composition to its first drawn frame. This is the
+    // per-navigation cost that cannot be seen from a desktop.
+    val composedAtMs = androidx.compose.runtime.remember { System.nanoTime() / 1_000_000
+    }
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        androidx.compose.runtime.withFrameNanos { frame ->
+            me.desidubanime.tv.data.DebugLog.log(
+                "home",
+                "first frame in ${frame / 1_000_000 - composedAtMs}ms",
+            )
+        }
+    }
     // Cancel any ongoing feed refresh when user starts navigating away
     val onNavigate = { vm.cancelRefresh() }
     val state by vm.state.collectAsStateWithLifecycle()
@@ -314,14 +328,19 @@ private fun Sidebar(
     // Collected here, not in HomeScreen: only this rail depends on it, so a
     // refresh now repaints the rail instead of the whole poster grid.
     val feedLoading by loadingFlow.collectAsStateWithLifecycle()
-    Column(
-        Modifier
+    // LAZY. This was a Column inside verticalScroll, so all ~40 entries (8
+    // fixed + one button per catalogue page) were composed on EVERY Home
+    // composition — i.e. on every navigation back to Home — of which about
+    // eight are ever on screen. A LazyColumn composes the visible window and
+    // keeps the same focus behaviour the remote already drives.
+    LazyColumn(
+        modifier = Modifier
             .width(168.dp)
-            .padding(start = 12.dp, top = 24.dp, end = 4.dp)
-            .verticalScroll(rememberScrollState()),
+            .padding(start = 12.dp, top = 24.dp, end = 4.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
+        contentPadding = PaddingValues(bottom = 16.dp),
     ) {
-        Column(Modifier.padding(start = 8.dp, bottom = 14.dp)) {
+        item(key = "brand") { Column(Modifier.padding(start = 8.dp, bottom = 14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
                     Modifier
@@ -346,36 +365,51 @@ private fun Sidebar(
                 letterSpacing = 0.5.sp,
                 modifier = Modifier.padding(start = 18.dp),
             )
+        } }
+        item(key = "home") {
+            SidebarItem("Home", selectedPage == 0 && contentMode != "TW", icon = Icons.Default.Home, onClick = onSelectHome)
         }
-        SidebarItem("Home", selectedPage == 0 && contentMode != "TW", icon = Icons.Default.Home, onClick = onSelectHome)
-        SidebarItem(
-            label = if (feedLoading) "Refreshing..." else "Refresh",
-            selected = false,
-            icon = Icons.Default.Refresh,
-            spinning = feedLoading,
-            enabled = !feedLoading,
-            onClick = onRefresh,
-        )
-        Text(
-            "T4A LIBRARY",
-            style = MaterialTheme.typography.labelSmall,
-            color = Muted,
-            letterSpacing = 1.4.sp,
-            modifier = Modifier.padding(top = 14.dp, start = 10.dp),
-        )
-        SidebarItem("All TW4A Anime", selected = contentMode == "TW", onClick = onOpenTwAnime)
-        SidebarItem("Search", false, icon = Icons.Default.Search, onClick = onOpenSearch)
-        SidebarItem("Settings", false, icon = Icons.Default.Settings, onClick = onOpenSettings)
-        Text(
-            "BROWSE",
-            style = MaterialTheme.typography.labelSmall,
-            color = Muted,
-            letterSpacing = 1.4.sp,
-            modifier = Modifier.padding(top = 14.dp, start = 10.dp),
-        )
+        item(key = "refresh") {
+            SidebarItem(
+                label = if (feedLoading) "Refreshing..." else "Refresh",
+                selected = false,
+                icon = Icons.Default.Refresh,
+                spinning = feedLoading,
+                enabled = !feedLoading,
+                onClick = onRefresh,
+            )
+        }
+        item(key = "tw-header") {
+            Text(
+                "T4A LIBRARY",
+                style = MaterialTheme.typography.labelSmall,
+                color = Muted,
+                letterSpacing = 1.4.sp,
+                modifier = Modifier.padding(top = 14.dp, start = 10.dp),
+            )
+        }
+        item(key = "tw") {
+            SidebarItem("All TW4A Anime", selected = contentMode == "TW", onClick = onOpenTwAnime)
+        }
+        item(key = "search") {
+            SidebarItem("Search", false, icon = Icons.Default.Search, onClick = onOpenSearch)
+        }
+        item(key = "settings") {
+            SidebarItem("Settings", false, icon = Icons.Default.Settings, onClick = onOpenSettings)
+        }
+        item(key = "browse-header") {
+            Text(
+                "BROWSE",
+                style = MaterialTheme.typography.labelSmall,
+                color = Muted,
+                letterSpacing = 1.4.sp,
+                modifier = Modifier.padding(top = 14.dp, start = 10.dp),
+            )
+        }
         // DDA paginates 30/page; the count comes live from X-WP-TotalPages so
         // the sidebar grows automatically as new anime are uploaded.
-        for (p in 1..totalPages) {
+        items(count = totalPages, key = { "page-${it + 1}" }) { i ->
+            val p = i + 1
             SidebarItem("Page $p", selectedPage == p) { onSelect(p) }
         }
     }

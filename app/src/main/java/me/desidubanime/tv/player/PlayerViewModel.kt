@@ -72,6 +72,43 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
      */
     init {
         me.desidubanime.tv.scrape.AdPageBrowser.install { url -> browser.html(url, AD_PAGE_MS) }
+        // Servers that arrive AFTER playback started: Continue Watching opens
+        // on AnimeDubHindi's list and folds the AnimeDrive / ToonWorld4All
+        // part of the merge in a moment later. The option list is built once
+        // per episode, so without this the late servers would only help the
+        // NEXT episode. They are added to the menu of the stream already
+        // playing, which is not restarted.
+        viewModelScope.launch {
+            var seen = PlaybackSession.serversRevision.value
+            PlaybackSession.serversRevision.collect { rev ->
+                if (rev != seen) {
+                    seen = rev
+                    addLateServers()
+                }
+            }
+        }
+    }
+
+    /** Append servers discovered after this episode's options were built. */
+    private fun addLateServers() {
+        val s = _state.value
+        val ep = episodes.getOrNull(s.index) ?: return
+        viewModelScope.launch {
+            val extra = runCatching { buildOptions(ep) }.getOrDefault(emptyList())
+                .filter { option -> s.options.none { it.embedUrl == option.embedUrl } }
+            if (extra.isEmpty()) return@launch
+            val current = _state.value
+            // The viewer may have moved on to another episode while the merge
+            // was landing; those rows belong to the episode we read above.
+            if (current.index != s.index) return@launch
+            _state.value = current.copy(
+                options = (current.options + extra).sortedWith(OPTION_ORDER),
+            )
+            me.desidubanime.tv.data.DebugLog.log(
+                "resume",
+                "+${extra.size} late servers for ep ${ep.numberInt}",
+            )
+        }
     }
 
     private val _state = MutableStateFlow(PlayerUiState())
@@ -141,6 +178,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             posterUrl = PlaybackSession.posterUrl,
             episodeIndex = s.index,
             episodeLabel = ep.number,
+            episodeNumber = ep.numberInt,
             positionMs = resumeAt,
             durationMs = durationMs,
             serverLabel = PlaybackSession.preferredServerLabel,

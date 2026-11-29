@@ -97,7 +97,11 @@ fun HeroSection(
             // crossfade at 1280x720 was also decoding ~3.7MP per slide for a
             // 240dp strip. The decode size now matches what is actually drawn.
             val ctx = androidx.compose.ui.platform.LocalContext.current
-            val backdrop = remember(anime.posterUrl) { heroImage(ctx, anime.posterUrl, 640, 360) }
+            // 480x270, not 640x360: the backdrop is drawn at 35% alpha under a
+            // scrim, so the extra pixels were never visible — but they were
+            // decoded, uploaded and blended on the one full-width layer that
+            // redraws on every rotation.
+            val backdrop = remember(anime.posterUrl) { heroImage(ctx, anime.posterUrl, 480, 270) }
             val poster = remember(anime.posterUrl) { heroImage(ctx, anime.posterUrl, 256, 384) }
             Box(Modifier.fillMaxSize()) {
                 // Backdrop: the poster blown up + darkened, so every anime has art.

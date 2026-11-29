@@ -43,13 +43,15 @@ fun WatchCard(
     onLongClick: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
-    var focused by remember { mutableStateOf(false) }
+    // MutableState, read only by [WatchTitle]: a focus move must not recompose
+    // the poster, the progress bar or the remaining-time line.
+    val focused = remember { mutableStateOf(false) }
     Card(
         onClick = onClick,
         onLongClick = onLongClick,
         modifier = modifier
             .fillMaxWidth()
-            .onFocusChanged { focused = it.isFocused },
+            .onFocusChanged { focused.value = it.isFocused },
         border = CardDefaults.border(
             focusedBorder = Border(
                 border = androidx.compose.foundation.BorderStroke(3.dp, Primary),
@@ -90,11 +92,9 @@ fun WatchCard(
                 )
             }
         }
-        MarqueeText(
+        WatchTitle(
             text = entry.animeTitle,
-            active = focused,
-            style = MaterialTheme.typography.bodySmall,
-            fontWeight = FontWeight.SemiBold,
+            focused = focused,
             modifier = Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 8.dp),
         )
         Text(
@@ -109,6 +109,22 @@ fun WatchCard(
             modifier = Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, bottom = 8.dp),
         )
     }
+}
+
+/** The poster caption — the only part of a tile that reacts to focus. */
+@Composable
+private fun WatchTitle(
+    text: String,
+    focused: androidx.compose.runtime.MutableState<Boolean>,
+    modifier: Modifier = Modifier,
+) {
+    MarqueeText(
+        text = text,
+        active = focused.value,
+        style = MaterialTheme.typography.bodySmall,
+        fontWeight = FontWeight.SemiBold,
+        modifier = modifier,
+    )
 }
 
 /** "Episode 5 · 12 min left", or just the episode label when duration is unknown. */
