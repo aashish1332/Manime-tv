@@ -18,6 +18,11 @@ import me.desidubanime.tv.data.DebugLog
  * freeze. The numbers land in the same in-app log as everything else
  * (Settings → Server log) because a set-top box in a living room has no adb.
  *
+ * OPT-IN AND COMPLETELY IDLE WHEN OFF: nothing is registered and no thread
+ * exists until Settings → Frame timings is switched on, and switching it back
+ * off removes the listener and stops the thread. A diagnostic that costs the
+ * box something after the numbers have been read is a bug of its own.
+ *
  * Deliberately NOT a Choreographer callback: that runs on the UI thread on
  * every frame and would itself keep the app from ever going idle. This is fed
  * from a background [HandlerThread] by the system, so the cost to the frame
@@ -33,18 +38,24 @@ object FrameStats {
     private const val JANK_MS = 24L
     private const val CLEAN_HEARTBEAT_MS = 60_000L
 
-    @Volatile
-    private var attached = false
+    private var worker: HandlerThread? = null
+    private var window: Window? = null
+    private var listener: Window.OnFrameMetricsAvailableListener? = null
 
-    /** Call once, after the window has a decor view (i.e. after setContent). */
-    fun attach(window: Window) {
-        // FrameMetrics arrived in API 24. Below it the app simply has no
-        // frame numbers — nothing else depends on them.
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N || attached) return
-        attached = true
+    /** UI thread only. Idempotent — called again with the same value is a no-op. */
+    @Synchronized
+    fun setEnabled(window: Window, enabled: Boolean) {
+        if (!enabled) {
+            detach()
+            return
+        }
+        if (listener != null) return
+        // FrameMetrics arrived in API 24. Below it the app simply has no frame
+        // numbers; nothing else depends on them.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return
+
         val thread = HandlerThread("frame-stats").apply { start() }
         val handler = Handler(thread.looper)
-
         var frames = 0
         var slow = 0
         var worst = 0L
@@ -52,7 +63,7 @@ object FrameStats {
         var windowStart = 0L
         var lastLineAt = 0L
 
-        window.addOnFrameMetricsAvailableListener({ _, metrics, _ ->
+        val l = Window.OnFrameMetricsAvailableListener { _, metrics, _ ->
             val ms = metrics.getMetric(FrameMetrics.TOTAL_DURATION) / 1_000_000L
             if (windowStart == 0L) windowStart = SystemClock.elapsedRealtime()
             frames++
@@ -62,12 +73,12 @@ object FrameStats {
 
             val now = SystemClock.elapsedRealtime()
             val elapsed = now - windowStart
-            if (elapsed < WINDOW_MS) return@addOnFrameMetricsAvailableListener
+            if (elapsed < WINDOW_MS) return@OnFrameMetricsAvailableListener
             if (frames < MIN_FRAMES) {
                 // Nothing was animating for this whole window; start over so an
                 // idle screen cannot produce a nonsense "5 frames in 30 s".
                 frames = 0; slow = 0; worst = 0L; total = 0L; windowStart = 0L
-                return@addOnFrameMetricsAvailableListener
+                return@OnFrameMetricsAvailableListener
             }
             if (slow > 0 || now - lastLineAt >= CLEAN_HEARTBEAT_MS) {
                 lastLineAt = now
@@ -78,6 +89,25 @@ object FrameStats {
                 )
             }
             frames = 0; slow = 0; worst = 0L; total = 0L; windowStart = 0L
-        }, handler)
+        }
+
+        window.addOnFrameMetricsAvailableListener(l, handler)
+        this.listener = l
+        this.window = window
+        this.worker = thread
+        DebugLog.log("jank", "frame timings ON — switch off in Settings when done")
+    }
+
+    /** Removes the listener and stops the thread; safe to call when off. */
+    @Synchronized
+    private fun detach() {
+        val w = window
+        val l = listener
+        if (w != null && l != null) runCatching { w.removeOnFrameMetricsAvailableListener(l) }
+        listener = null
+        window = null
+        worker?.quitSafely()
+        worker = null
+        if (l != null) DebugLog.log("jank", "frame timings OFF")
     }
 }

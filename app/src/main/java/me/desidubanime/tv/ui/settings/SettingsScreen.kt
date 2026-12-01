@@ -59,6 +59,9 @@ fun SettingsScreen(onBack: () -> Unit) {
     val updateState by UpdateManager.state.collectAsStateWithLifecycle()
     val updateNote by UpdateManager.note.collectAsStateWithLifecycle()
     val version = UpdateManager.versionName
+    // Live from DataStore: MainActivity observes the same flow and attaches or
+    // tears down the frame watchdog, so this switch takes effect immediately.
+    val frameStatsOn by settings.frameStats.collectAsStateWithLifecycle(initialValue = false)
 
     LaunchedEffect(Unit) {
         url = settings.adhBase()
@@ -293,6 +296,25 @@ fun SettingsScreen(onBack: () -> Unit) {
         }
         maintenance?.let { UpdateStatus(it) }
 
+        Spacer(Modifier.height(32.dp))
+
+        // ---- Frame timings (opt-in diagnostic) --------------------------------
+        // Off by default and free while off: no listener, no thread. The point
+        // is to be able to answer "did that build stop dropping frames?" on the
+        // TV itself, then switch it back off and stop paying for it.
+        Text("Frame timings", style = MaterialTheme.typography.titleMedium)
+        Text(
+            "Records the TV's own frame times and writes a \"jank\" line into the log below: " +
+                "frames drawn, how many took over 24 ms, the worst frame and the average. " +
+                "Leave it off unless you are measuring — it costs a callback and a " +
+                "background thread while it is on.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(vertical = 8.dp),
+        )
+        Button(onClick = { scope.launch { settings.setFrameStats(!frameStatsOn) } }) {
+            Text(if (frameStatsOn) "Frame timings: ON" else "Frame timings: OFF")
+        }
         Spacer(Modifier.height(32.dp))
 
         DiagnosticLog()

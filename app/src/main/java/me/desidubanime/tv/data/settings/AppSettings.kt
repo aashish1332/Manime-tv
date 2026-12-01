@@ -25,6 +25,7 @@ class AppSettings(private val context: Context) {
     private val adKey = stringPreferencesKey("ad_base_url")
     private val twKey = stringPreferencesKey("tw_base_url")
     private val showPlayerLogsKey = booleanPreferencesKey("show_player_logs")
+    private val frameStatsKey = booleanPreferencesKey("frame_stats")
     private val maxFpsKey = stringPreferencesKey("player_max_fps")
     private val subScaleKey = stringPreferencesKey("player_sub_scale")
     private val resizeModeKey = stringPreferencesKey("player_resize_mode")
@@ -89,6 +90,22 @@ class AppSettings(private val context: Context) {
     }
 
     suspend fun getShowPlayerLogs(): Boolean = showPlayerLogs.first()
+
+    /**
+     * Frame-timing watchdog (Settings → Frame timings). OFF unless asked for.
+     *
+     * It is a diagnostic, not a feature: while it is on, the app listens to the
+     * platform's per-frame metrics on a background thread. Once the numbers
+     * have been read there is no reason to keep paying for them, so the switch
+     * exists and the default is off.
+     */
+    val frameStats: Flow<Boolean> = context.settingsDataStore.data.map { prefs ->
+        prefs[frameStatsKey] ?: false
+    }
+
+    suspend fun setFrameStats(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs -> prefs[frameStatsKey] = enabled }
+    }
 
     /**
      * Player picture-size mode, stored as the int value of an

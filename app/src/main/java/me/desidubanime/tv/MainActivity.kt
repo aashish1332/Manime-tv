@@ -1,6 +1,7 @@
 package me.desidubanime.tv
 
 import android.os.Bundle
+import androidx.lifecycle.lifecycleScope
 import android.view.KeyEvent
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -58,13 +59,21 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-        // Frame-time watchdog: what the panel actually received, in the same
-        // in-app log the rest of the diagnostics use (Settings → Server log).
+        // Frame-time watchdog: OPT-IN (Settings → Frame timings) and completely
+        // idle while it is off — no listener attached, no thread started. The
+        // setting is observed here, so switching it on the TV starts measuring
+        // immediately and switching it off stops measuring and frees the thread.
         // POSTED, not called inline: the window has no ViewRootImpl until the
         // first traversal attaches it, and addOnFrameMetricsAvailableListener()
         // throws without one. Diagnostics may never be able to crash the app.
         window.decorView.post {
-            runCatching { me.desidubanime.tv.data.perf.FrameStats.attach(window) }
+            lifecycleScope.launch {
+                runCatching {
+                    me.desidubanime.tv.data.ServiceLocator.settings.frameStats.collect { on ->
+                        me.desidubanime.tv.data.perf.FrameStats.setEnabled(window, on)
+                    }
+                }
+            }
         }
     }
 

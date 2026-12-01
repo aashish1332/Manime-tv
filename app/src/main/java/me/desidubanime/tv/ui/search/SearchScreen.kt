@@ -1,5 +1,8 @@
 package me.desidubanime.tv.ui.search
 
+import androidx.compose.ui.focus.onFocusChanged
+import me.desidubanime.tv.ui.common.focusLift
+
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -256,16 +259,23 @@ private fun KeyCap(
     width: androidx.compose.ui.unit.Dp = 42.dp,
     onClick: () -> Unit,
 ) {
+    // DRAW-PHASE LIFT. With the library's own scale this 35-key grid recomposed
+    // every key a D-pad move touched on each frame of the 150 ms lift.
+    val focused = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
     Card(
         onClick = onClick,
-        modifier = modifier.width(width).height(40.dp),
+        modifier = modifier
+            .width(width)
+            .height(40.dp)
+            .focusLift(focused, focusedScale = 1.06f)
+            .onFocusChanged { focused.value = it.isFocused },
         border = CardDefaults.border(
             border = Border(androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF3A3A42))),
             focusedBorder = Border(androidx.compose.foundation.BorderStroke(2.dp, Primary)),
         ),
         // Small lift only: 35 keys scaling up 15% collide with their neighbours
-        // on a 720p UI.
-        scale = CardDefaults.scale(focusedScale = 1.06f),
+        // on a 720p UI. The lift itself now comes from focusLift().
+        scale = CardDefaults.scale(focusedScale = 1f),
     ) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Text(
