@@ -47,7 +47,15 @@ fun Spinner(
         while (true) {
             withFrameNanos { now ->
                 val elapsed = (now - zero) / 1_000_000L
-                angle = (elapsed % ROTATION_MS).toFloat() / ROTATION_MS * 360f
+                val next = (elapsed % ROTATION_MS).toFloat() / ROTATION_MS * 360f
+                // ~30 updates a second instead of one per frame. The angle is
+                // derived from the clock, so skipping sub-steps costs nothing
+                // visually (12° per update still reads as a smooth sweep) and
+                // halves the draw work of the one animation that used to run
+                // on EVERY frame of every load — including the feed refresh
+                // that starts whenever Home comes back to the foreground.
+                // `next < angle` catches the 359° → 0° wrap.
+                if (next - angle >= 12f || next < angle) angle = next
             }
         }
     }

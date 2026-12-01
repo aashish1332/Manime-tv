@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.ui.draw.scale
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -64,6 +63,10 @@ fun AnimeCard(
         // edge-to-edge instead of leaving gutters beside fixed-width cards.
         modifier = modifier
             .fillMaxWidth()
+            // DRAW-PHASE LIFT (see focusLift): the library's own scale is read
+            // during composition, so its 150 ms animation recomposed this whole
+            // tile on every frame of every focus move.
+            .focusLift(focused, focusedScale = 1.07f)
             .onFocusChanged { focused.value = it.isFocused },
         border = CardDefaults.border(
             focusedBorder = Border(
@@ -71,8 +74,10 @@ fun AnimeCard(
             ),
         ),
         // Modest lift: a 6-column grid on a 720p TV has ~16dp gutters, and the
-        // old 1.12 scale pushed a focused card over its neighbours.
-        scale = CardDefaults.scale(focusedScale = 1.07f),
+        // old 1.12 scale pushed a focused card over its neighbours. The scale
+        // itself now comes from focusLift(); the library's own is pinned to 1f
+        // so the lift cannot be applied twice (or recompose per frame).
+        scale = CardDefaults.scale(focusedScale = 1f),
     ) {
         val ctx = androidx.compose.ui.platform.LocalContext.current
         Box(

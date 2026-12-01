@@ -51,13 +51,16 @@ fun WatchCard(
         onLongClick = onLongClick,
         modifier = modifier
             .fillMaxWidth()
+            // Draw-phase lift — see focusLift().
+            .focusLift(focused, focusedScale = 1.07f)
             .onFocusChanged { focused.value = it.isFocused },
         border = CardDefaults.border(
             focusedBorder = Border(
                 border = androidx.compose.foundation.BorderStroke(3.dp, Primary),
             ),
         ),
-        scale = CardDefaults.scale(focusedScale = 1.07f),
+        // Pinned: the lift comes from focusLift() so it never recomposes.
+        scale = CardDefaults.scale(focusedScale = 1f),
     ) {
         val ctx = androidx.compose.ui.platform.LocalContext.current
         Box(Modifier.fillMaxWidth().aspectRatio(POSTER_ASPECT)) {

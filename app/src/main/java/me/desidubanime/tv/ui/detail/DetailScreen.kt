@@ -35,6 +35,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.remember
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -51,6 +52,7 @@ import coil.request.ImageRequest
 import me.desidubanime.tv.data.api.Api
 import me.desidubanime.tv.data.model.Episode
 import me.desidubanime.tv.ui.common.ErrorScreen
+import me.desidubanime.tv.ui.common.focusLift
 import me.desidubanime.tv.ui.common.LoadingScreen
 import me.desidubanime.tv.ui.common.UiState
 import me.desidubanime.tv.ui.theme.AccentGradient
@@ -377,13 +379,18 @@ private fun EpisodeCard(
     watched: Boolean = false,
 ) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
+    // Focus drives the lift in the draw phase (see focusLift); the library's
+    // own scale is pinned off so it cannot recompose this card every frame.
+    val focused = remember { androidx.compose.runtime.mutableStateOf(false) }
     Card(
         onClick = onClick,
-        modifier = modifier,
+        modifier = modifier
+            .focusLift(focused, focusedScale = 1.08f)
+            .onFocusChanged { focused.value = it.isFocused },
         border = CardDefaults.border(
             focusedBorder = Border(androidx.compose.foundation.BorderStroke(3.dp, Primary)),
         ),
-        scale = CardDefaults.scale(focusedScale = 1.08f),
+        scale = CardDefaults.scale(focusedScale = 1f),
         glow = CardDefaults.glow(),
     ) {
         Box(Modifier.fillMaxWidth().height(96.dp)) {

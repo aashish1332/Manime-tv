@@ -58,6 +58,24 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        // Frame-time watchdog: what the panel actually received, in the same
+        // in-app log the rest of the diagnostics use (Settings → Server log).
+        // POSTED, not called inline: the window has no ViewRootImpl until the
+        // first traversal attaches it, and addOnFrameMetricsAvailableListener()
+        // throws without one. Diagnostics may never be able to crash the app.
+        window.decorView.post {
+            runCatching { me.desidubanime.tv.data.perf.FrameStats.attach(window) }
+        }
+    }
+
+    /**
+     * Every remote key press is timestamped so animations that are NOT the
+     * viewer's business (Home's rotating banner) can stand down while they are
+     * navigating — see [me.desidubanime.tv.util.InputIdle].
+     */
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        me.desidubanime.tv.util.InputIdle.noteKey()
+        return super.dispatchKeyEvent(event)
     }
 
     override fun onResume() {

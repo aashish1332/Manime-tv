@@ -71,11 +71,22 @@ fun HeroSection(
     var index by remember(items) { mutableIntStateOf(0) }
     var paused by remember { mutableStateOf(false) }
 
+    // IDLE-ONLY ROTATION. Swapping slides is the most expensive thing Home does
+    // — a full-width crossfade of two image layers — and it used to fire every
+    // six seconds no matter what the remote was doing. Landing that fade in the
+    // middle of a D-pad focus animation is a visibly dropped frame, so the
+    // slide now advances only after [ROTATE_MS] with no key press at all.
+    // `paused` still pins it while the banner's own button holds focus.
     LaunchedEffect(items, paused) {
         if (paused) return@LaunchedEffect
+        var lastAdvanceAt = android.os.SystemClock.elapsedRealtime()
         while (true) {
-            delay(ROTATE_MS)
+            delay(500)
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (now - lastAdvanceAt < ROTATE_MS) continue
+            if (me.desidubanime.tv.util.InputIdle.idleForMs() < ROTATE_MS) continue
             index = (index + 1) % items.size
+            lastAdvanceAt = now
         }
     }
 

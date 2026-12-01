@@ -17,11 +17,32 @@ android {
         targetSdk = 34
         // versionCode/versionName are what the in-app updater compares against
         // the GitHub release tag — bump versionCode on every published build.
-        versionCode = 15
-        versionName = "1.3.2"
+        versionCode = 16
+        versionName = "1.3.3"
     }
 
     buildTypes {
+        debug {
+            // THE SHIPPED ARTIFACT IS app-debug.apk, SO THIS SETTING IS WHAT
+            // RUNS ON THE TELEVISION.
+            //
+            // `debuggable = true` (the AGP default for this variant) makes ART
+            // skip ahead-of-time compilation and keep every debug hook: the app
+            // runs interpreted and JIT-warms itself while the viewer is
+            // pressing D-pad buttons. Compose is the heaviest code on the box
+            // (every focus move recomposes, measures, draws a card), so this is
+            // exactly the build where "the animation feels laggy and drops
+            // frames" is expected. With it false the installer dexopts the APK
+            // normally and the same code runs at release speed.
+            //
+            // Signing is untouched (the debug keystore), so this still installs
+            // over the previous release as an update — verified: the published
+            // v1.3.2 APK and this build carry the same signing certificate.
+            // Minification stays off on purpose: R8 needs a device to prove the
+            // reflection-heavy scrapers/serializers still work, and a broken
+            // release build on a TV with no adb is worse than a few extra MB.
+            isDebuggable = false
+        }
         release {
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
@@ -43,6 +64,13 @@ android {
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
     }
 }
+
+// AGP wires lintVital into every NON-DEBUGGABLE variant, and the shipped debug
+// build type is exactly that now (see buildTypes.debug). lintVital is not part
+// of this project's gate — :app:searchCheck is — and it pulls lint-gradle from
+// the network, which must never be able to break the build that gets published
+// to the TV. Disabled explicitly instead of left to chance.
+tasks.matching { it.name.startsWith("lintVital") }.configureEach { enabled = false }
 
 dependencies {
     val composeBom = platform("androidx.compose:compose-bom:2024.09.02")
