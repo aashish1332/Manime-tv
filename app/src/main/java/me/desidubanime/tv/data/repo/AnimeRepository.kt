@@ -420,6 +420,7 @@ class AnimeRepository(
         synchronized(feedLoadLock) { feedCache = null }
         pageCatalog = null
         adhCatalog = null
+        adhWindow = null
         adhByAnimeId.clear()
         adhPageCache.clear()
         feedStore?.clear()
@@ -430,6 +431,7 @@ class AnimeRepository(
         synchronized(feedLoadLock) { feedCache = null }
         pageCatalog = null
         adCatalog = null
+        adWindow = null
         adByAnimeId.clear()
         feedStore?.clear()
     }
@@ -439,6 +441,7 @@ class AnimeRepository(
         synchronized(feedLoadLock) { feedCache = null }
         pageCatalog = null
         twCatalog = null
+        twWindow = null
         twByAnimeId.clear()
         twPageCache.clear()
         feedStore?.clear()
@@ -555,22 +558,56 @@ class AnimeRepository(
      * [client] picks the lane — the feed passes [Network.feed], click-time
      * callers (findAdhFor) pass the default click lane.
      */
+    /**
+     * The latest-100 window each source answered with, kept for a few seconds.
+     *
+     * A manual refresh asks every source "anything new?" and then, when the
+     * answer is yes, immediately rebuilds the feed — and the rebuild asked the
+     * SAME three questions again. Each of those is a per_page=100 `_embed`
+     * payload (megabytes of JSON over a TV stick's wifi), so one refresh
+     * downloaded six of them, one after another, for no new information.
+     * Remembering the window for [MERGE_WINDOW_TTL_MS] covers the probe →
+     * rebuild pair and then expires, so the next refresh really does re-ask.
+     *
+     * Deliberately NOT stored in [adhCatalog]/[adCatalog]/[twCatalog]: those
+     * mean "full catalog" and gate the background warmers, so a 100-post window
+     * parked there would hold the full catalogue back for its whole 10-minute
+     * TTL and cost badge/server matches for every older anime.
+     */
+    private var adhWindow: Cached<List<AdhInfo>>? = null
+    private var adWindow: Cached<List<AdhInfo>>? = null
+    private var twWindow: Cached<List<TwInfo>>? = null
+
+    private fun <T> Cached<T>?.stillFresh(ttlMs: Long): T? {
+        val cached = this ?: return null
+        return cached.value.takeIf { System.currentTimeMillis() - cached.at < ttlMs }
+    }
+
     private suspend fun adhPostsForMerge(client: OkHttpClient = Network.client): List<AdhInfo> =
         adhCatalog.fresh(ADH_CATALOG_TTL_MS)
             ?: adhCatalog?.value
-            ?: adh.latestPosts(perPage = 100, client = client)
+            ?: adhWindow.stillFresh(MERGE_WINDOW_TTL_MS)
+            ?: adh.latestPosts(perPage = 100, client = client).also { posts ->
+                if (posts.isNotEmpty()) adhWindow = Cached(System.currentTimeMillis(), posts)
+            }
 
     /** AnimeDrive posts for merging — same lazy pattern as [adhPostsForMerge]. */
     private suspend fun adPostsForMerge(client: OkHttpClient = Network.client): List<AdhInfo> =
         adCatalog.fresh(ADH_CATALOG_TTL_MS)
             ?: adCatalog?.value
-            ?: ad.latestPosts(perPage = 100, client = client)
+            ?: adWindow.stillFresh(MERGE_WINDOW_TTL_MS)
+            ?: ad.latestPosts(perPage = 100, client = client).also { posts ->
+                if (posts.isNotEmpty()) adWindow = Cached(System.currentTimeMillis(), posts)
+            }
 
     /** ToonWorld4All posts for merging — same lazy pattern. */
     private suspend fun twPostsForMerge(client: OkHttpClient = Network.client): List<TwInfo> =
         twCatalog.fresh(ADH_CATALOG_TTL_MS)
             ?: twCatalog?.value
-            ?: tw.latestPosts(perPage = 100, client = client)
+            ?: twWindow.stillFresh(MERGE_WINDOW_TTL_MS)
+            ?: tw.latestPosts(perPage = 100, client = client).also { posts ->
+                if (posts.isNotEmpty()) twWindow = Cached(System.currentTimeMillis(), posts)
+            }
 
     /** Drop the merged feed so the next load re-merges with fresher sources. */
     /**
@@ -772,26 +809,38 @@ class AnimeRepository(
      * refresh degrades to the old full rebuild instead of hiding new episodes.
      */
     private suspend fun probeForNewContent(cursor: FeedCursor): Boolean = withContext(Dispatchers.IO) {
-        // AnimeDubHindi is the primary source now, so its newest post is the
-        // first thing worth asking about. (This probe used to lead with two
-        // DesiDubAnime REST calls, which can only ever answer 403.)
-        val adh = adhPostsForMerge(Network.feed)
-        if (adh.isNotEmpty() && newestStamp(adh.map { it.modified }) > cursor.adhModified) {
-            DebugLog.log("feed", "probe: AnimeDubHindi changed")
-            return@withContext true
+        // ASK ALL THREE AT ONCE.
+        //
+        // They used to run one after another, so a refresh that found nothing
+        // new paid the SUM of three network waits before it could answer — and
+        // the answers are kept for the rebuild ([adhWindow]), so asking
+        // concurrently costs no extra requests. The wall clock is now the
+        // slowest source instead of the total, and the line below says which
+        // one changed and how long the whole probe took, so a slow refresh on
+        // the TV can be read off the log instead of guessed at.
+        val startedAt = System.currentTimeMillis()
+        val adhD = async { runCatching { adhPostsForMerge(Network.feed) }.getOrDefault(emptyList()) }
+        val adD = async { runCatching { adPostsForMerge(Network.feed) }.getOrDefault(emptyList()) }
+        val twD = async { runCatching { twPostsForMerge(Network.feed) }.getOrDefault(emptyList()) }
+        val adh = adhD.await()
+        val ad = adD.await()
+        val tw = twD.await()
+        val adhChanged = adh.isNotEmpty() && newestStamp(adh.map { it.modified }) > cursor.adhModified
+        val adChanged = ad.isNotEmpty() && newestStamp(ad.map { it.modified }) > cursor.adModified
+        val twChanged = tw.isNotEmpty() && newestStamp(tw.map { it.modified }) > cursor.twModified
+        fun label(changed: Boolean, seen: Boolean) = when {
+            changed -> "changed"
+            seen -> "same"
+            else -> "no answer"
         }
-        val ad = adPostsForMerge(Network.feed)
-        if (ad.isNotEmpty() && newestStamp(ad.map { it.modified }) > cursor.adModified) {
-            DebugLog.log("feed", "probe: AnimeDrive changed")
-            return@withContext true
-        }
-        val tw = twPostsForMerge(Network.feed)
-        if (tw.isNotEmpty() && newestStamp(tw.map { it.modified }) > cursor.twModified) {
-            DebugLog.log("feed", "probe: ToonWorld4All changed")
-            return@withContext true
-        }
-        DebugLog.log("feed", "probe: nothing newer than the cached build")
-        false
+        DebugLog.log(
+            "feed",
+            "probe in ${System.currentTimeMillis() - startedAt}ms: " +
+                "ADH=${label(adhChanged, adh.isNotEmpty())} " +
+                "AD=${label(adChanged, ad.isNotEmpty())} " +
+                "TW=${label(twChanged, tw.isNotEmpty())}",
+        )
+        adhChanged || adChanged || twChanged
     }
 
     suspend fun homeFeed(): HomeFeed = withContext(Dispatchers.IO) {
@@ -1948,6 +1997,8 @@ class AnimeRepository(
         const val PAGE_SIZE = 30                   // sidebar catalog cards per page
         const val NEW_EPISODES_COUNT = 20
         const val FEED_TTL_MS = 60_000L            // home refreshes at most once a minute
+        /** How long a probe's latest-100 window is reused by the rebuild it triggered. */
+        const val MERGE_WINDOW_TTL_MS = 20_000L
         const val ADH_CATALOG_TTL_MS = 10 * 60_000L // full ADH catalog (~6 requests) refetch
         const val ANIME_TTL_MS = 10 * 60_000L      // detail info rarely changes
         /** Search answers kept per normalized query; back-nav and seasons() reuse them. */

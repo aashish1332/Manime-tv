@@ -66,15 +66,27 @@ class MainActivity : ComponentActivity() {
         // POSTED, not called inline: the window has no ViewRootImpl until the
         // first traversal attaches it, and addOnFrameMetricsAvailableListener()
         // throws without one. Diagnostics may never be able to crash the app.
+        // The Activity is passed as the owner so a recreated Activity replaces
+        // the dead window's registration instead of silently keeping it.
         window.decorView.post {
             lifecycleScope.launch {
                 runCatching {
                     me.desidubanime.tv.data.ServiceLocator.settings.frameStats.collect { on ->
-                        me.desidubanime.tv.data.perf.FrameStats.setEnabled(window, on)
+                        me.desidubanime.tv.data.perf.FrameStats
+                            .setEnabled(this@MainActivity, this@MainActivity.window, on)
                     }
                 }
             }
         }
+    }
+
+    override fun onDestroy() {
+        // The watchdog holds a listener on THIS window and a thread. An Activity
+        // that is going away must not leave either behind; on a recreation the
+        // new instance re-attaches in onCreate, so release() only acts when this
+        // instance is still the owner.
+        me.desidubanime.tv.data.perf.FrameStats.release(this)
+        super.onDestroy()
     }
 
     /**

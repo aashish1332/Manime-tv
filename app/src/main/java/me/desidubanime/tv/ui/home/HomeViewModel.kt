@@ -163,10 +163,13 @@ class HomeViewModel : ViewModel() {
      */
     private var refreshJob: kotlinx.coroutines.Job? = null
     private var delayedRefreshJob: kotlinx.coroutines.Job? = null
+    /** The Refresh-button load, distinct from the automatic foreground refresh. */
+    private var manualRefresh: kotlinx.coroutines.Job? = null
 
     fun cancelRefresh() {
         refreshJob?.cancel()
         refreshJob = null
+        manualRefresh = null
         delayedRefreshJob?.cancel()
         delayedRefreshJob = null
     }
@@ -200,14 +203,23 @@ class HomeViewModel : ViewModel() {
      * REALLY updates. The spinner runs off [feedLoading] like every other load.
      */
     fun refreshNow() {
-        if (_feedLoading.value) return
+        // ONLY a manual refresh in flight blocks another press. This used to
+        // test "any feed load running" — and the automatic refresh that fires
+        // every time Home comes back to the foreground holds that flag for
+        // seconds, so a press in that window did NOTHING AT ALL. The button
+        // looked dead, which reads as "refresh takes forever". The repo joins
+        // concurrent fetches onto one pass, so the forced refresh can run
+        // beside the automatic one without downloading anything twice.
+        if (manualRefresh?.isActive == true) return
         refreshJob?.cancel()
         loadStartedAt = System.currentTimeMillis()
-        refreshJob = viewModelScope.launch {
+        val job = viewModelScope.launch {
             runCatching { tracked { repo.refreshHomeFeed() } }
                 .onSuccess { publish(it) }
             // Failure: keep whatever we have.
         }
+        refreshJob = job
+        manualRefresh = job
     }
 
     /**

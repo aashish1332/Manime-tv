@@ -839,8 +839,19 @@ private fun rememberStreamPlayer(
                     .setBufferDurationsMs(
                         /* minBufferMs = */ if (lowRam) 15_000 else 20_000,
                         /* maxBufferMs = */ if (lowRam) 45_000 else 75_000,
-                        /* bufferForPlaybackMs = */ 3_000,
-                        /* bufferForPlaybackAfterRebufferMs = */ if (lowRam) 6_000 else 8_000,
+                        /* bufferForPlaybackMs = */ 1_500,
+                        // HOW LONG A STALL COSTS. These are the thresholds
+                        // ExoPlayer must reach before it starts (or RESTARTS)
+                        // the picture, and they were 3 s / 6–8 s. Two problems
+                        // with that: (1) 6–8 s of spinner after every hiccup on
+                        // a bursty host, and (2) the byte cap below is a HARD
+                        // stop on loading — an Amlogic box can hold ~16 MB, which
+                        // is under 8 s of a high-bitrate file, so playback sat
+                        // waiting for a threshold the allocator would never reach
+                        // and the spinner never cleared. 1.5 s / 2 s is reachable
+                        // at any real bitrate and recovers the picture in a
+                        // couple of seconds instead of ten.
+                        /* bufferForPlaybackAfterRebufferMs = */ 2_000,
                     )
                     // The byte cap is the real memory guard on a 1-2 GB box.
                     // prioritizeTimeOverSizeThresholds stays false (default),
@@ -916,9 +927,12 @@ private fun rememberStreamPlayer(
                 if (retries < 3) {
                     retries++
                     DebugLog.log("player", "error ${error.errorCodeName}, retry $retries/3")
+                    // KEEP THE VIEWER'S PAUSE. This used to force play, so a
+                    // connection error while the video was paused started it
+                    // again on its own. prepare() does not touch playWhenReady,
+                    // so leaving it alone retries in the state the viewer chose.
                     exo.seekTo(exo.currentPosition)
                     exo.prepare()
-                    exo.playWhenReady = true
                     return
                 }
                 // Out of retries and nothing ever played: the stream is not
