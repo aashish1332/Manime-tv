@@ -839,23 +839,31 @@ private fun rememberStreamPlayer(
                     .setBufferDurationsMs(
                         /* minBufferMs = */ if (lowRam) 15_000 else 20_000,
                         /* maxBufferMs = */ if (lowRam) 45_000 else 75_000,
-                        /* bufferForPlaybackMs = */ 1_500,
-                        // HOW LONG A STALL COSTS. These are the thresholds
-                        // ExoPlayer must reach before it starts (or RESTARTS)
-                        // the picture, and they were 3 s / 6–8 s. Two problems
-                        // with that: (1) 6–8 s of spinner after every hiccup on
-                        // a bursty host, and (2) the byte cap below is a HARD
-                        // stop on loading — an Amlogic box can hold ~16 MB, which
-                        // is under 8 s of a high-bitrate file, so playback sat
-                        // waiting for a threshold the allocator would never reach
-                        // and the spinner never cleared. 1.5 s / 2 s is reachable
-                        // at any real bitrate and recovers the picture in a
-                        // couple of seconds instead of ten.
-                        /* bufferForPlaybackAfterRebufferMs = */ 2_000,
+                        /* bufferForPlaybackMs = */ 3_000,
+                        // HOW LONG A STALL COSTS: 3 s before the first frame (or
+                        // after a seek), 6 s (low-RAM) / 8 s after the buffer ran
+                        // dry. These were briefly lowered to 1.5 s / 2 s on the
+                        // theory that the byte cap below could hold less than 8 s
+                        // of a high-bitrate file, so playback would sit waiting
+                        // for a threshold the allocator could never reach.
+                        // Media3 1.4.1's DefaultLoadControl.shouldStartPlayback
+                        // refutes that: it returns true when the target buffer
+                        // size is reached even if the time threshold is not, so
+                        // the cap can shorten the buffer but never deadlock a
+                        // start. The cap only stops *loading*
+                        // (shouldContinueLoading), and playback draining a segment
+                        // frees room for loading again. So the thresholds stay as
+                        // 1.3.2 shipped them: 2 s of buffer restarts straight into
+                        // the next stall on a slow host, which reads worse than one
+                        // longer wait.
+                        /* bufferForPlaybackAfterRebufferMs = */ if (lowRam) 6_000 else 8_000,
                     )
                     // The byte cap is the real memory guard on a 1-2 GB box.
-                    // prioritizeTimeOverSizeThresholds stays false (default),
-                    // so this cap wins over the time budget.
+                    // prioritizeTimeOverSizeThresholds stays false (default), so
+                    // the cap wins over the time budget when deciding whether to
+                    // keep loading — and, per that same false flag, a reached cap
+                    // is itself a start/resume condition, so bounding memory never
+                    // holds the spinner hostage.
                     .setTargetBufferBytes(forwardBufferBytes(lowRam))
                     // The back buffer is drawn from the same allocator as the
                     // forward buffer. A small one makes ◀ scrubs cheap; none at
