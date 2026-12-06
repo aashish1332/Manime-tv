@@ -208,14 +208,11 @@ object FileHostResolver {
         }
         DebugLog.log("resolve", "$hoster start budget=${budgetMs}ms ${short(pageUrl)}")
         DebugLog.log("resolve", "Browser available: ${browser != null}")
-        // WRAPPER URLs NEVER REACH A HOST RESOLVER. AnimeDrive hands out
-        // link.animedrive.me/dl/<base64> tokens and some mirrors hand out
+        // WRAPPER URLs NEVER REACH A HOST RESOLVER. Some mirrors hand out
         // ?url=<real> redirects; the host-specific paths below (GDFlix mint,
         // HubCloud two-hop, page crawl) only make sense on the REAL page, so
         // unwrap once, here, and recurse with the budget that is left.
-        if (pageUrl.contains("link.animedrive.me/dl/", ignoreCase = true) ||
-            Regex("""[?&](?:url|link|file|target)=""", RegexOption.IGNORE_CASE).containsMatchIn(pageUrl)
-        ) {
+        if (Regex("""[?&](?:url|link|file|target)=""", RegexOption.IGNORE_CASE).containsMatchIn(pageUrl)) {
             val real = unwrap(pageUrl)
             if (real != pageUrl && real.startsWith("http") && msLeft(deadline) >= 1_000L) {
                 DebugLog.log("resolve", "unwrapped -> ${short(real)}")
@@ -1091,7 +1088,7 @@ object FileHostResolver {
             val totalBytes = resp.header("Content-Range")
                 ?.substringAfter('/', "")?.toLongOrNull()
                 ?: resp.header("Content-Length")?.toLongOrNull()
-            // Check for ZIP archives — AnimeDrive serves seasons as ZIPs.
+            // Check for ZIP archives — a host may serve a season as one ZIP.
             // Content-Disposition sometimes reveals the real filename.
             val disp = resp.header("Content-Disposition").orEmpty().lowercase()
             val isZip = type.contains("zip") || type.contains("application/x-zip") ||
@@ -1197,24 +1194,6 @@ object FileHostResolver {
      *  Percent-decoding happens ONLY when '%' is present: URLDecoder would
      *  otherwise corrupt signed URLs whose payloads contain literal '+'. */
     private fun unwrap(url: String): String {
-        // AnimeDrive link.animedrive.me/dl/ base64 token
-        if (url.contains("link.animedrive.me/dl/")) {
-            val token = url.substringAfterLast('/').substringBefore('?')
-            if (token.isNotBlank() && token.length >= 8) {
-                val decoders = listOf(
-                    java.util.Base64.getDecoder(),
-                    java.util.Base64.getMimeDecoder(),
-                    java.util.Base64.getUrlDecoder(),
-                )
-                for (dec in decoders) {
-                    val raw = try { String(dec.decode(token), Charsets.UTF_8) } catch (e: Exception) { continue }
-                    val real = raw.reversed()
-                    if (real.startsWith("http")) return real
-                    if (raw.startsWith("http")) return raw
-                }
-            }
-            return url // fallback
-        }
         val param = Regex("""[?&](?:url|link|file|target)=([^&]+)""", RegexOption.IGNORE_CASE)
             .find(url)?.groupValues?.get(1) ?: return url
         val decoded =

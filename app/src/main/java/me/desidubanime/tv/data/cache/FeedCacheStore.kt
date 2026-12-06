@@ -23,7 +23,6 @@ import java.io.File
 @Serializable
 data class FeedCursor(
     val adhModified: String = "",
-    val adModified: String = "",
     val twModified: String = "",
     /** 0 = no build yet, which forces a full rebuild. */
     val savedAt: Long = 0L,
@@ -45,7 +44,12 @@ class FeedCacheStore(context: Context) {
 
     fun load(): HomeFeed? = try {
         if (!file.exists()) null
-        else json.decodeFromString<FeedDto>(file.readText()).toFeed()
+        else json.decodeFromString<FeedDto>(file.readText())
+            // A cache written by an older schema can hold cards whose source no
+            // longer exists (an id from a retired site), which would render and
+            // then fail to open. Ignore it — the fresh feed replaces it.
+            .takeIf { it.version == CACHE_VERSION }
+            ?.toFeed()
     } catch (e: Exception) {
         null
     }
@@ -84,6 +88,7 @@ class FeedCacheStore(context: Context) {
         try {
             // Cap "all" so the file stays small enough to parse in a few ms.
             val dto = FeedDto(
+                version = CACHE_VERSION,
                 newEpisodes = feed.newEpisodes.map { it.toDto() },
                 newReleases = feed.newReleases.map { it.toDto() },
                 all = feed.all.take(MAX_ALL).map { it.toDto() },
@@ -107,15 +112,10 @@ class FeedCacheStore(context: Context) {
         val adhPostId: Int? = null,
         val adhEpisodesUrl: String? = null,
         val latestEpisodeAt: String = "",
-        // These were missing, and their absence was visible: a cached card lost
-        // its AnimeDrive match on every cold start, so the feed rendered
-        // "DDA (+ADH)" and then popped an AD badge in seconds later once the
-        // network merge redid the work the cache had thrown away.
-        val adPostId: Int? = null,
-        val adEpisodesUrl: String? = null,
-        // Same for ToonWorld4All — without these the T4A badge (and its
-        // episode pages) vanished on every restart and popped back in after
-        // the fresh merge, breaking the "badges appear once, together" rule.
+        // ToonWorld4All links were missing once, and their absence was
+        // visible: the T4A badge (and its episode pages) vanished on every
+        // restart and popped back in after the fresh merge, breaking the
+        // "badges appear once, together" rule.
         val twPostId: Int? = null,
         val twEpisodesUrl: String? = null,
         // Upcoming cards must STAY hidden across restarts; dropping the flag
@@ -126,6 +126,8 @@ class FeedCacheStore(context: Context) {
 
     @Serializable
     private data class FeedDto(
+        /** [CACHE_VERSION] the file was written with. */
+        val version: Int = 0,
         val newEpisodes: List<AnimeDto>,
         val newReleases: List<AnimeDto>,
         val all: List<AnimeDto>,
@@ -134,8 +136,6 @@ class FeedCacheStore(context: Context) {
     private fun Anime.toDto() = AnimeDto(
         id, slug, title, synopsis, posterUrl, link, publishedAt, updatedAt, adhPostId, adhEpisodesUrl,
         latestEpisodeAt = latestEpisodeAt,
-        adPostId = adPostId,
-        adEpisodesUrl = adEpisodesUrl,
         twPostId = twPostId,
         twEpisodesUrl = twEpisodesUrl,
         upcoming = upcoming,
@@ -144,8 +144,6 @@ class FeedCacheStore(context: Context) {
 
     private fun AnimeDto.toAnime() = Anime(
         id, slug, title, synopsis, posterUrl, link, publishedAt, updatedAt, adhPostId, adhEpisodesUrl,
-        adPostId = adPostId,
-        adEpisodesUrl = adEpisodesUrl,
         twPostId = twPostId,
         twEpisodesUrl = twEpisodesUrl,
         latestEpisodeAt = latestEpisodeAt,
@@ -161,5 +159,12 @@ class FeedCacheStore(context: Context) {
 
     private companion object {
         const val MAX_ALL = 120
+
+        /**
+         * Bumped whenever the persisted card shape changes. Version 2 dropped
+         * AnimeDrive: an older file still carries its AD-only cards (and their
+         * ids), which no live source can answer for any more.
+         */
+        const val CACHE_VERSION = 2
     }
 }

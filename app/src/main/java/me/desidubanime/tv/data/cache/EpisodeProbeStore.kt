@@ -16,15 +16,15 @@ import java.io.File
 /**
  * What each source post was last PROVEN to hold.
  *
- * A card on Home promises episodes. All three sites publish a *series* page
- * weeks before the first file is uploaded (measured 2026-11-27: an announced
- * ToonWorld/AnimeDrive season answers with a normal page holding zero episode
- * links), so "post exists" is not the same as "has an episode". The only
+ * A card on Home promises episodes. Both sites publish a *series* page weeks
+ * before the first file is uploaded (measured 2026-11-27: an announced
+ * ToonWorld season answers with a normal page holding zero episode links), so
+ * "post exists" is not the same as "has an episode". The only
  * honest proof is reading that series page — one request per post — and the
  * answer is worth remembering: it never gets cheaper, it changes rarely, and
  * losing it costs a refetch, never correctness.
  *
- * Keyed `<source>:<postId>` (adh/ad/tw). [zeros] counts how many consecutive
+ * Keyed `<source>:<postId>` (adh/tw). [zeros] counts how many consecutive
  * checks found nothing, because ONE empty parse can also be a dropped
  * connection; a card is only declared empty after two independent looks.
  */

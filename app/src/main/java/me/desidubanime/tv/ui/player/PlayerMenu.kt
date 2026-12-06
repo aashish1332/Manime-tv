@@ -152,7 +152,7 @@ fun PlayerMenu(
                     MenuRow(
                         title = opt.label,
                         // Which site the server came from matters: both ADH and
-                        // AnimeDrive serve HubCloud, so without it two rows read
+                        // T4A serve HubCloud, so without it two rows read
                         // identically and a dead one can't be told from its twin.
                         subtitle = listOfNotNull(
                             opt.sourceLabel,

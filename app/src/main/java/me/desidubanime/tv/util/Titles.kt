@@ -41,7 +41,7 @@ object Titles {
     /**
      * Cleaned titles, season splits and base-token sets, memoised by title.
      *
-     * ONE TITLE IS PROCESSED MANY TIMES PER FEED MERGE. mergeAd() and mergeTw()
+     * ONE TITLE IS PROCESSED MANY TIMES PER FEED MERGE. mergeTw()
      * each build an exact-key index over every card (clean + season split), then
      * collapseDuplicates() re-keys the whole catalog for tier 1, derives the
      * season and token index for tier 2, and fuse() re-reads seasons again — and
@@ -114,7 +114,7 @@ object Titles {
     /**
      * Strip the download-site boilerplate off a post title.
      *
-     * ADH and AnimeDrive both title their posts like
+     * ADH titles its posts like
      *   "Sparks of Tomorrow Season 1 Hindi, English, Japanese (Multi Audio) WEB-DL Episodes Download"
      * and the scrapers used to cut at a literal `\s+Hindi\b`. That misses real
      * posts seen live:
@@ -234,7 +234,7 @@ object Titles {
         return a == b || similarity(a, b) >= SIMILARITY_THRESHOLD
     }
 
-    /** Tuned on real ADH/AnimeDrive title pairs — see [sameShow]. */
+    /** Tuned on real cross-site title pairs — see [sameShow]. */
     private const val SIMILARITY_THRESHOLD = 0.85
 
     /**

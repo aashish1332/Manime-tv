@@ -14,10 +14,7 @@ data class Anime(
     /** Set when this anime also (or only) exists on AnimeDubHindi. */
     val adhPostId: Int? = null,
     val adhEpisodesUrl: String? = null,
-    /** Set when this anime also exists on AnimeDrive.in (third source). */
-    val adPostId: Int? = null,
-    val adEpisodesUrl: String? = null,
-    /** Set when this anime also exists on ToonWorld4All (fourth source). */
+    /** Set when this anime also exists on ToonWorld4All (second source). */
     val twPostId: Int? = null,
     val twEpisodesUrl: String? = null,
     /**
@@ -40,7 +37,6 @@ data class Anime(
 ) {
     /** Which sources have this anime — for source badges on cards. */
     val hasAdh: Boolean get() = adhPostId != null
-    val hasAd: Boolean get() = adPostId != null
     val hasTw: Boolean get() = twPostId != null
 }
 

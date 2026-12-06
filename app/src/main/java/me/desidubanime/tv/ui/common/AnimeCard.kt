@@ -197,16 +197,15 @@ const val POSTER_ASPECT = 2f / 3f
 
 /**
  * Small colored source badges pinned to the poster's bottom-left corner.
- * Shows which sites have this anime: ADH (blue), AD (green), T4A (purple),
- * DDA (orange). Priority order: ADH > AD > T4A > DDA — badges render
- * left-to-right in this order, all together with the poster.
+ * Shows which sites have this anime: ADH (blue), T4A (purple). Priority order:
+ * ADH > T4A — badges render left-to-right in this order, all together with
+ * the poster.
  *
  * ATOMIC. One badge per site, all of them in the same frame, and only once the
  * card's source set is final ([Anime.sourcesResolved]) — i.e. after a merge
  * that could see every catalogue. Drawing a partial set is what made the tags
  * "pop in one by one": Home paints the disk cache first, which was merged
- * before the second and third catalogues landed, so ADH appeared, then AD, then
- * T4A seconds later. Bare posters for one refresh beat a set that changes under
+ * before the second catalogue landed, so ADH appeared, then T4A seconds later. Bare posters for one refresh beat a set that changes under
  * the viewer's eyes.
  *
  * Called from a LazyVerticalGrid — the badge list is remembered per source id
@@ -215,10 +214,9 @@ const val POSTER_ASPECT = 2f / 3f
 @Composable
 fun SourceBadges(anime: Anime, modifier: Modifier = Modifier) {
     if (!anime.sourcesResolved) return
-    val badges = remember(anime.adhPostId, anime.adPostId, anime.twPostId, anime.id) {
+    val badges = remember(anime.adhPostId, anime.twPostId, anime.id) {
         buildList {
             if (anime.hasAdh) add("ADH" to Color(0xFF2196F3))   // blue
-            if (anime.hasAd) add("AD" to Color(0xFF4CAF50))     // green
             if (anime.hasTw) add("T4A" to Color(0xFF9C27B0))   // purple
         }
     }

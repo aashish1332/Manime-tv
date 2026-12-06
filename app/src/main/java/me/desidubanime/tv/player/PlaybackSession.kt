@@ -54,7 +54,7 @@ object PlaybackSession {
      * Fold a later, FULLER episode list into the playlist the player is on.
      *
      * Continue Watching opens on AnimeDubHindi's first answer so the viewer is
-     * not held on Home, and the rest of the merge (AnimeDrive, ToonWorld4All)
+     * not held on Home, and the rest of the merge (ToonWorld4All)
      * lands while the episode plays. Those servers must reach the episode that
      * is ALREADY on screen, and they do — but only as LINKS: the list keeps its
      * order and its length, so [startIndex] and the player's own index still

@@ -22,7 +22,7 @@ object Network {
     /**
      * Referer is PER-REQUEST ORIGIN, not pinned to the DDA site. The pinned
      * referer was meant to satisfy Cloudflare on DDA itself, but it poisoned
-     * every THIRD-PARTY fetch riding this client: adhlinks/animedrive/
+     * every THIRD-PARTY fetch riding this client: adhlinks and
      * toonworld episode pages received a foreign cross-site referer, which is
      * exactly the pattern CF rules flag — scrapes came back challenges or
      * empties while the same URLs worked from a clean session. A same-origin

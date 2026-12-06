@@ -3,7 +3,7 @@ package me.desidubanime.tv.data.model
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
-/** ---- WordPress shared shapes (AnimeDubHindi, AnimeDrive, ToonWorld4All) ---- */
+/** ---- WordPress shared shapes (AnimeDubHindi, ToonWorld4All) ---- */
 
 @Serializable
 data class WpRendered(val rendered: String = "")

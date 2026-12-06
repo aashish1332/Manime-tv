@@ -167,7 +167,7 @@ object HubCloudResolver {
             ?: href
 
     /**
-     * Detect ZIP archives — AnimeDrive serves seasons as ZIP files which
+     * Detect ZIP archives — a host may serve a whole season as one ZIP, which
      * ExoPlayer cannot stream. Content-Type may lie (application/octet-stream),
      * so check the URL too.
      */

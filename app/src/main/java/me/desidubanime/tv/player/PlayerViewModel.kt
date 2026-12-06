@@ -64,16 +64,9 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         override fun cookiesFor(url: String): String? = pages.cookiesFor(url)
     }
 
-    /**
-     * AnimeDrive's episode host serves nothing to plain HTTP (Cloudflare
-     * managed challenge), so the scraper reads that one page through this
-     * browser. The player is the only place that owns a WebView, and it is
-     * also where episodes are opened, so the bridge is installed here.
-     */
     init {
-        me.desidubanime.tv.scrape.AdPageBrowser.install { url -> browser.html(url, AD_PAGE_MS) }
         // Servers that arrive AFTER playback started: Continue Watching opens
-        // on AnimeDubHindi's list and folds the AnimeDrive / ToonWorld4All
+        // on AnimeDubHindi's list and folds the ToonWorld4All
         // part of the merge in a moment later. The option list is built once
         // per episode, so without this the late servers would only help the
         // NEXT episode. They are added to the menu of the stream already
@@ -488,7 +481,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
      * missing an episode â€” whichever has it provides the servers.
      */
     private suspend fun buildOptions(ep: Episode): List<PlayOption> = coroutineScope {
-        // Every file-host link (ADH's and AnimeDrive's) resolves over plain
+        // Every file-host link (ADH's and T4A's) resolves over plain
         // HTTP via FileHostResolver â€” HubCloud through its dedicated two-hop
         // path, GDFlix/FileBee/FilePress through the generic probe. All of them
         // are isHub=true, i.e. they must yield a DIRECT stream for Media3.
@@ -536,15 +529,10 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
      *                          most reliable + fastest to resolve)
      *   2. ToonWorld4All hubs (__PROPS__ unwraps to HubCloud/GDFlix directly;
      *                          one extra GET per attempt)
-     *   3. AnimeDrive hubs    (dl-token unwrap is cheap too, but the site's
-     *                          links proved flakier in practice)
-     *   4. DDA's own servers  (CLOUD/mirror embeds -> WebView sniffer; slowest
-     *                          path and the least control, hence last)
      *
      * Within the same source tier, HubCloud leads (dedicated two-hop resolver)
      * and higher resolutions outrank lower ones via the stable input order.
-     * DDA keeps native-before-embed and SUB-first inside its tier. The sticky
-     * server still jumps the queue on top of all of this.
+     * The sticky server still jumps the queue on top of all of this.
      */
     private fun orderByPreference(options: List<PlayOption>): List<PlayOption> {
         val ranked = options.sortedWith(OPTION_ORDER)
@@ -603,12 +591,11 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         return h.contains("gdflix") || h.contains("filepress") || h.contains("filebee")
     }
 
-    /** Source rank: 0=ADH, 1=ToonWorld, 2=AnimeDrive/unknown hubs, 3=DDA. */
+    /** Source rank: 0=ADH, 1=ToonWorld, 2=any other hub. */
     private fun PlayOption.sourceTier(): Int = when {
         !isHub -> 3
         sourceLabel.equals("ADH", ignoreCase = true) -> 0
         isTwSource(sourceLabel) || sourceLabel.equals("T4A", ignoreCase = true) -> 1
-        sourceLabel.equals("AD", ignoreCase = true) || sourceLabel.equals("AnimeDrive", ignoreCase = true) -> 2
         else -> 2
     }
 
@@ -796,9 +783,6 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
          * it, and a Cloudflare-gated host needs the challenge to clear, the
          * page to render, and a click round before it gives up the file.
          */
-        /** One Cloudflare-gated episode page through the WebView. */
-        const val AD_PAGE_MS = 25_000L
-
         const val MANUAL_RESOLVE_MS = 45_000L
 
         /**

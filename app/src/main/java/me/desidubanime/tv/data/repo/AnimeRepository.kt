@@ -20,7 +20,6 @@ import me.desidubanime.tv.data.model.TwEpisodePage
 import me.desidubanime.tv.data.model.TwInfo
 import me.desidubanime.tv.data.settings.AppSettings
 import me.desidubanime.tv.scrape.AdhScraper
-import me.desidubanime.tv.scrape.AnimeDriveScraper
 import me.desidubanime.tv.scrape.ToonWorldScraper
 import me.desidubanime.tv.util.SearchMatch
 import me.desidubanime.tv.util.Titles
@@ -43,7 +42,6 @@ class AnimeRepository(
     private val probeStore: EpisodeProbeStore? = null,
 ) {
     private val adh = AdhScraper(settings)
-    private val ad = AnimeDriveScraper(settings)
     private val tw = ToonWorldScraper(settings)
 
     // ---- Only streamable hosters — download-only hosts (Mega, Appdrive,
@@ -83,16 +81,12 @@ class AnimeRepository(
         if (catalogWarmStarted) return
         catalogWarmStarted = true
         bgScope.launch { runCatching { warmAdhCatalog() } }
-        // Staggered. Three catalogs fetched at once means three simultaneous
+        // Staggered. Two catalogs fetched at once means two simultaneous
         // page+JSON storms over the TV's single Wi-Fi radio while the viewer is
         // already scrolling the feed that just landed. A small offset keeps the
         // device responsive and costs the catalogs nothing in the end.
         bgScope.launch {
             kotlinx.coroutines.delay(CATALOG_STAGGER_MS)
-            runCatching { warmAdCatalog() }
-        }
-        bgScope.launch {
-            kotlinx.coroutines.delay(2 * CATALOG_STAGGER_MS)
             runCatching { warmTwCatalog() }
         }
     }
@@ -143,7 +137,7 @@ class AnimeRepository(
 
     /** True when ALL catalogs are genuinely on hand (no grace applied). */
     private fun sourcesCompleteRaw(): Boolean =
-        adhCatalog?.value?.isNotEmpty() == true && adCatalog?.value?.isNotEmpty() == true && twCatalog?.value?.isNotEmpty() == true
+        adhCatalog?.value?.isNotEmpty() == true && twCatalog?.value?.isNotEmpty() == true
 
     /**
      * True when a merge running right now can see every post on all sites, so
@@ -165,7 +159,7 @@ class AnimeRepository(
      * before the first file exists (measured 2026-11-27: an announced season
      * answers 200 with a normal-looking page carrying zero episode links), so
      * "the post exists" cannot be the test — the only proof is reading that
-     * page, and the answer is worth keeping. Keys: `adh:` / `ad:` / `tw:`.
+     * page, and the answer is worth keeping. Keys: `adh:` / `tw:`.
      */
     private val episodeProbes = java.util.concurrent.ConcurrentHashMap<String, ProbeEntry>()
 
@@ -189,7 +183,6 @@ class AnimeRepository(
     /** `<source>:<postId>` for every site this card can be played from. */
     private fun probeKeys(a: Anime): List<String> = buildList {
         a.adhPostId?.let { add("adh:$it") }
-        a.adPostId?.let { add("ad:$it") }
         a.twPostId?.let { add("tw:$it") }
     }
 
@@ -199,7 +192,7 @@ class AnimeRepository(
      * An unreadable page proves nothing: a Cloudflare challenge, a timeout and
      * a real "no episodes yet" all parse to an empty list, and only the
      * caller's [ok] can tell them apart. Recording the first two would hide a
-     * real AnimeDrive-only anime on a day the CDN felt like challenging
+     * real ToonWorld-only anime on a day the CDN felt like challenging
      * everyone, which is exactly what must never happen.
      *
      * A genuine zero IS the proof, so it is stored conclusive: the card leaves
@@ -224,7 +217,7 @@ class AnimeRepository(
      * provably have nothing to play, never things it is unsure about. A probe
      * is written ONLY after a genuine read ([recordProbe]), so a Cloudflare
      * challenge or a timeout can never reach this filter. One live source
-     * keeps the card — the "announced on AnimeDrive, already airing on ADH"
+     * keeps the card — the "announced on ToonWorld4All, already airing on ADH"
      * case.
      */
     private fun pruneEmpty(list: List<Anime>): List<Anime> {
@@ -289,15 +282,6 @@ class AnimeRepository(
             if (page != null && page.ok) {
                 val n = page.episodes.count { it.links.isNotEmpty() }
                 recordProbe("adh:$id", n, ok = true)
-                if (n == 0) empty = true
-            }
-        }
-        a.adPostId?.let { id ->
-            val info = adByAnimeId[a.id] ?: return@let
-            val page = runCatching { adEpisodePage(info.episodesUrl, Network.bulk) }.getOrNull()
-            if (page != null && page.ok) {
-                val n = page.episodes.count { it.links.isNotEmpty() }
-                recordProbe("ad:$id", n, ok = true)
                 if (n == 0) empty = true
             }
         }
@@ -378,9 +362,6 @@ class AnimeRepository(
     /** animeId -> matched ADH post (positive ids = merged, negative = ADH-only). */
     private val adhByAnimeId = java.util.concurrent.ConcurrentHashMap<Int, AdhInfo>()
 
-    /** animeId -> matched AnimeDrive post. AD-only ids use -(postId + AD_ID_OFFSET). */
-    private val adByAnimeId = java.util.concurrent.ConcurrentHashMap<Int, AdhInfo>()
-
     /** animeId -> matched ToonWorld post. TW-only ids use -(postId + TW_ID_OFFSET). */
     private val twByAnimeId = java.util.concurrent.ConcurrentHashMap<Int, TwInfo>()
 
@@ -390,14 +371,10 @@ class AnimeRepository(
     /** Full ADH catalog (~600 posts), refreshed every [ADH_CATALOG_TTL_MS]. */
     private var adhCatalog: Cached<List<AdhInfo>>? = null
 
-    /** Full AnimeDrive catalog, refreshed every [ADH_CATALOG_TTL_MS]. */
-    private var adCatalog: Cached<List<AdhInfo>>? = null
-
     /** Full ToonWorld catalog, refreshed every [ADH_CATALOG_TTL_MS]. */
     private var twCatalog: Cached<List<TwInfo>>? = null
 
-    /** AD-only / TW-only / ADH-only episode-page caches — bounds at 100 each. */
-    private val adPageCache = LruMap<String, Cached<AdhEpisodePage>>(100)
+    /** TW-only / ADH-only episode-page caches — bounds at 100 each. */
     private val twPageCache = LruMap<String, Cached<TwEpisodePage>>(100)
 
     @Volatile
@@ -426,16 +403,6 @@ class AnimeRepository(
         feedStore?.clear()
     }
 
-    /** AnimeDrive domain changed — drop the AD catalog + merged feed. */
-    fun invalidateAdCaches() {
-        synchronized(feedLoadLock) { feedCache = null }
-        pageCatalog = null
-        adCatalog = null
-        adWindow = null
-        adByAnimeId.clear()
-        feedStore?.clear()
-    }
-
     /** ToonWorld4All domain changed — drop the TW catalog + merged feed. */
     fun invalidateTwCaches() {
         synchronized(feedLoadLock) { feedCache = null }
@@ -450,7 +417,6 @@ class AnimeRepository(
     /** Any source domain changed — full reset, next load re-scrapes all. */
     fun invalidateAllSourceCaches() {
         invalidateAdhCaches()
-        invalidateAdCaches()
         invalidateTwCaches()
     }
 
@@ -477,17 +443,6 @@ class AnimeRepository(
             }
         } finally {
             catalogFetching = false
-        }
-    }
-
-    /** Same as [warmAdhCatalog] for AnimeDrive. */
-    private suspend fun warmAdCatalog() {
-        if (adCatalog.fresh(ADH_CATALOG_TTL_MS) != null) return
-        val posts = ad.allPosts()
-        if (posts.isNotEmpty()) {
-            adCatalog = Cached(System.currentTimeMillis(), posts)
-            invalidateFeed()
-            refreshFeedIfSourcesComplete(BADGE_REFIRE_MS)
         }
     }
 
@@ -563,19 +518,18 @@ class AnimeRepository(
      *
      * A manual refresh asks every source "anything new?" and then, when the
      * answer is yes, immediately rebuilds the feed — and the rebuild asked the
-     * SAME three questions again. Each of those is a per_page=100 `_embed`
-     * payload (megabytes of JSON over a TV stick's wifi), so one refresh
-     * downloaded six of them, one after another, for no new information.
+     * SAME questions again. Each of those is a per_page=100 `_embed` payload
+     * (megabytes of JSON over a TV stick's wifi), so one refresh downloaded
+     * four of them, one after another, for no new information.
      * Remembering the window for [MERGE_WINDOW_TTL_MS] covers the probe →
      * rebuild pair and then expires, so the next refresh really does re-ask.
      *
-     * Deliberately NOT stored in [adhCatalog]/[adCatalog]/[twCatalog]: those
+     * Deliberately NOT stored in [adhCatalog]/[twCatalog]: those
      * mean "full catalog" and gate the background warmers, so a 100-post window
      * parked there would hold the full catalogue back for its whole 10-minute
      * TTL and cost badge/server matches for every older anime.
      */
     private var adhWindow: Cached<List<AdhInfo>>? = null
-    private var adWindow: Cached<List<AdhInfo>>? = null
     private var twWindow: Cached<List<TwInfo>>? = null
 
     private fun <T> Cached<T>?.stillFresh(ttlMs: Long): T? {
@@ -591,15 +545,6 @@ class AnimeRepository(
                 if (posts.isNotEmpty()) adhWindow = Cached(System.currentTimeMillis(), posts)
             }
 
-    /** AnimeDrive posts for merging — same lazy pattern as [adhPostsForMerge]. */
-    private suspend fun adPostsForMerge(client: OkHttpClient = Network.client): List<AdhInfo> =
-        adCatalog.fresh(ADH_CATALOG_TTL_MS)
-            ?: adCatalog?.value
-            ?: adWindow.stillFresh(MERGE_WINDOW_TTL_MS)
-            ?: ad.latestPosts(perPage = 100, client = client).also { posts ->
-                if (posts.isNotEmpty()) adWindow = Cached(System.currentTimeMillis(), posts)
-            }
-
     /** ToonWorld4All posts for merging — same lazy pattern. */
     private suspend fun twPostsForMerge(client: OkHttpClient = Network.client): List<TwInfo> =
         twCatalog.fresh(ADH_CATALOG_TTL_MS)
@@ -612,7 +557,7 @@ class AnimeRepository(
     /** Drop the merged feed so the next load re-merges with fresher sources. */
     /**
      * Identity of a hub link for dedup: same site + same host + same quality.
-     * The source matters — ADH's HubCloud 720p and AD's HubCloud 720p are two
+     * The source matters — ADH's HubCloud 720p and T4A's HubCloud 720p are two
      * different files and both belong in the server list.
      */
     private fun linkKey(l: HubLink): String =
@@ -621,7 +566,7 @@ class AnimeRepository(
     /**
      * Stamp every card with the sources we ACTUALLY know about.
      *
-     * [adhByAnimeId] / [adByAnimeId] / [twByAnimeId] are the same maps [episodes] reads when it
+     * [adhByAnimeId] / [twByAnimeId] are the same maps [episodes] reads when it
      * builds the server list, but a card only picked up `adhPostId` if an ADH
      * post happened to match during this merge. Matches discovered later — by
      * `findAdhFor` on a detail-open, or by the background slug sweep — landed
@@ -635,7 +580,7 @@ class AnimeRepository(
         val complete = sourcesComplete()
         // COPY ONLY WHAT CHANGED. This used to be `list.map { a -> a.copy(...) }`
         // — one new Anime (twenty-odd fields) for every card on EVERY merge,
-        // even the ~90% that already carried all three source links. The feed
+        // even the ~90% that already carried both source links. The feed
         // re-merges on each catalog landing and each badge refire, so a 600-card
         // catalog churned thousands of objects per build on its way to the same
         // values. Unchanged cards are now returned as the SAME instance, and if
@@ -645,16 +590,12 @@ class AnimeRepository(
         val out = ArrayList<Anime>(list.size)
         for (a in list) {
             val adh = adhByAnimeId[a.id]
-            val ad = adByAnimeId[a.id]
             val tw = twByAnimeId[a.id]
             val adhPostId = a.adhPostId ?: adh?.postId
             val adhEpisodesUrl = a.adhEpisodesUrl ?: adh?.episodesUrl
-            val adPostId = a.adPostId ?: ad?.postId
-            val adEpisodesUrl = a.adEpisodesUrl ?: ad?.episodesUrl
             val twPostId = a.twPostId ?: tw?.postId
             val twEpisodesUrl = a.twEpisodesUrl ?: tw?.episodesUrl
             if (adhPostId == a.adhPostId && adhEpisodesUrl == a.adhEpisodesUrl &&
-                adPostId == a.adPostId && adEpisodesUrl == a.adEpisodesUrl &&
                 twPostId == a.twPostId && twEpisodesUrl == a.twEpisodesUrl &&
                 complete == a.sourcesResolved
             ) {
@@ -665,8 +606,6 @@ class AnimeRepository(
                     a.copy(
                         adhPostId = adhPostId,
                         adhEpisodesUrl = adhEpisodesUrl,
-                        adPostId = adPostId,
-                        adEpisodesUrl = adEpisodesUrl,
                         twPostId = twPostId,
                         twEpisodesUrl = twEpisodesUrl,
                         sourcesResolved = complete,
@@ -688,11 +627,10 @@ class AnimeRepository(
     private var pageCatalog: Cached<List<Anime>>? = null
 
     /**
-     * The browseable catalog: EVERY anime from the three live sites, merged.
+     * The browseable catalog: EVERY anime from both live sites, merged.
      *  - ADH posts are primary; each one is a card.
-     *  - AnimeDrive posts with no ADH twin become their own AD-only cards, and
-     *    ToonWorld4All posts with no twin become TW-only cards, so nothing
-     *    reachable is missing from browsing.
+     *  - ToonWorld4All posts with no ADH twin become their own TW-only cards,
+     *    so nothing reachable is missing from browsing.
      * Every source call runs on the bulk client (sidebar data, not
      * click-critical).
      */
@@ -702,7 +640,6 @@ class AnimeRepository(
             // Sidebar data, not click-critical — everything runs on the bulk
             // lane, which yields to clicks at InteractionGate.
             val adhDeferred = async { runCatching { adhPostsForMerge(Network.bulk) }.getOrDefault(emptyList()) }
-            val adDeferred = async { runCatching { adPostsForMerge(Network.bulk) }.getOrDefault(emptyList()) }
             val twDeferred = async { runCatching { twPostsForMerge(Network.bulk) }.getOrDefault(emptyList()) }
             val mergedAdh = mergeAdhFirst(adhDeferred.await(), Network.bulk)
             // Same duplicate collapsing as the home feed — browsing the catalog
@@ -710,10 +647,8 @@ class AnimeRepository(
             // Upcoming (0-episode placeholder) cards stay out of browsing.
             val merged = attachKnownSources(
                 collapseDuplicates(
-                    mergeTw(
-                        mergeAd(mergedAdh, adDeferred.await()),
-                        twDeferred.await(),
-                    ).sortedByDescending { maxOf(it.updatedAt, it.publishedAt) },
+                    mergeTw(mergedAdh, twDeferred.await())
+                        .sortedByDescending { maxOf(it.updatedAt, it.publishedAt) },
                 ),
             )
                 .let { pruneEmpty(it) }
@@ -735,9 +670,9 @@ class AnimeRepository(
         mergedCatalog().drop((page - 1) * PAGE_SIZE).take(PAGE_SIZE)
 
     /**
-     * Home sections, merged across all three live sites — ADH is the primary
-     * source: every ADH post yields a card, and AnimeDrive / ToonWorld4All
-     * posts with no ADH twin become their own cards.
+     * Home sections, merged across both live sites — ADH is the primary
+     * source: every ADH post yields a card, and ToonWorld4All posts with no
+     * ADH twin become their own cards.
      *
      * Cold start fires load() (init) and refresh() (ON_RESUME) back-to-back;
      * without the join guard below both would run a full feed fetch and
@@ -809,10 +744,10 @@ class AnimeRepository(
      * refresh degrades to the old full rebuild instead of hiding new episodes.
      */
     private suspend fun probeForNewContent(cursor: FeedCursor): Boolean = withContext(Dispatchers.IO) {
-        // ASK ALL THREE AT ONCE.
+        // ASK BOTH AT ONCE.
         //
         // They used to run one after another, so a refresh that found nothing
-        // new paid the SUM of three network waits before it could answer — and
+        // new paid the SUM of both network waits before it could answer — and
         // the answers are kept for the rebuild ([adhWindow]), so asking
         // concurrently costs no extra requests. The wall clock is now the
         // slowest source instead of the total, and the line below says which
@@ -820,13 +755,10 @@ class AnimeRepository(
         // the TV can be read off the log instead of guessed at.
         val startedAt = System.currentTimeMillis()
         val adhD = async { runCatching { adhPostsForMerge(Network.feed) }.getOrDefault(emptyList()) }
-        val adD = async { runCatching { adPostsForMerge(Network.feed) }.getOrDefault(emptyList()) }
         val twD = async { runCatching { twPostsForMerge(Network.feed) }.getOrDefault(emptyList()) }
         val adh = adhD.await()
-        val ad = adD.await()
         val tw = twD.await()
         val adhChanged = adh.isNotEmpty() && newestStamp(adh.map { it.modified }) > cursor.adhModified
-        val adChanged = ad.isNotEmpty() && newestStamp(ad.map { it.modified }) > cursor.adModified
         val twChanged = tw.isNotEmpty() && newestStamp(tw.map { it.modified }) > cursor.twModified
         fun label(changed: Boolean, seen: Boolean) = when {
             changed -> "changed"
@@ -837,10 +769,9 @@ class AnimeRepository(
             "feed",
             "probe in ${System.currentTimeMillis() - startedAt}ms: " +
                 "ADH=${label(adhChanged, adh.isNotEmpty())} " +
-                "AD=${label(adChanged, ad.isNotEmpty())} " +
                 "TW=${label(twChanged, tw.isNotEmpty())}",
         )
-        adhChanged || adChanged || twChanged
+        adhChanged || twChanged
     }
 
     suspend fun homeFeed(): HomeFeed = withContext(Dispatchers.IO) {
@@ -882,16 +813,11 @@ class AnimeRepository(
             // Everything here runs on the FEED lane (wpFeed / Network.feed) so a
             // feed load and a click never share a connection queue.
             val adhDeferred = async { runCatching { adhPostsForMerge(Network.feed) }.getOrDefault(emptyList()) }
-            val adDeferred = async { runCatching { adPostsForMerge(Network.feed) }.getOrDefault(emptyList()) }
             val twDeferred = async { runCatching { twPostsForMerge(Network.feed) }.getOrDefault(emptyList()) }
 
             // ---- merge in AnimeDubHindi (PRIMARY) ----
             val adhPosts = adhDeferred.await()
             var all = withContext(mergeLane) { mergeAdhFirst(adhPosts, Network.feed) }
-
-            // ---- merge in AnimeDrive.in ----
-            val adPosts = adDeferred.await()
-            all = withContext(mergeLane) { mergeAd(all, adPosts) }
 
             // ---- merge in ToonWorld4All ----
             val twPosts = twDeferred.await()
@@ -925,9 +851,8 @@ class AnimeRepository(
             // per-anime "seen" stamp for NEW EPISODE badges.
             fun recency(a: Anime): String {
                 val adhMod = a.adhPostId?.let { adhByAnimeId[a.id]?.modified }.orEmpty()
-                val adMod = a.adPostId?.let { adByAnimeId[a.id]?.modified }.orEmpty()
                 val twMod = a.twPostId?.let { twByAnimeId[a.id]?.modified }.orEmpty()
-                return maxOf(a.updatedAt, adhMod, adMod, twMod)
+                return maxOf(a.updatedAt, adhMod, twMod)
             }
             // A release is "NEW" from when it first appeared on ANY site —
             // the EARLIER of the dates. (max() was wrong: ADH re-creating/
@@ -935,9 +860,8 @@ class AnimeRepository(
             // clashing with New Episodes.)
             fun released(a: Anime): String {
                 val adhDate = a.adhPostId?.let { adhByAnimeId[a.id]?.date }.orEmpty()
-                val adDate = a.adPostId?.let { adByAnimeId[a.id]?.date }.orEmpty()
                 val twDate = a.twPostId?.let { twByAnimeId[a.id]?.date }.orEmpty()
-                val dates = listOf(a.publishedAt, adhDate, adDate, twDate).filter { it.isNotBlank() }
+                val dates = listOf(a.publishedAt, adhDate, twDate).filter { it.isNotBlank() }
                 return dates.minOrNull() ?: a.publishedAt
             }
             all = withContext(mergeLane) {
@@ -965,7 +889,6 @@ class AnimeRepository(
                 .also {
                     val cursor = FeedCursor(
                         adhModified = newestStamp(adhPosts.map { p -> p.modified }),
-                        adModified = newestStamp(adPosts.map { p -> p.modified }),
                         twModified = newestStamp(twPosts.map { p -> p.modified }),
                         savedAt = System.currentTimeMillis(),
                     )
@@ -1007,9 +930,9 @@ class AnimeRepository(
         if (adhPosts.isEmpty()) return@coroutineScope emptyList()
         val merged = ArrayList<Anime>()
         for (post in adhPosts) {
-            // Hard guard: an ADH post id must never cross into the AD-only or
-            // TW-only id ranges, which are offset by a million.
-            if (post.postId >= AD_ID_OFFSET) continue
+            // Hard guard: an ADH post id must never cross into the TW-only id
+            // range, which is offset by two million.
+            if (post.postId >= TW_ID_OFFSET) continue
             val id = -post.postId
             adhByAnimeId[id] = post
             merged.add(
@@ -1031,94 +954,8 @@ class AnimeRepository(
     }
 
     /**
-     * Match AnimeDrive posts onto the already-DDA+ADH-merged catalog.
-     * AnimeDrive posts don't carry a "Watch online" link to desidubanime, so
-     * matching is by normalised title+season key only (pass 1 of mergeAdh).
-     * Unmatched posts become AD-only entries with ids -(postId + AD_ID_OFFSET)
-     * to stay distinct from ADH-only ids (which are -postId).
-     *
-     * Runs AFTER mergeAdh, so a DDA anime already merged with ADH gets its AD
-     * link attached too — one card, three sources. AD-only anime (no DDA, no
-     * ADH match) get their own cards so they're browseable and playable.
-     *
-     * CRITICAL: also matches against ADH-only entries (negative ids) — without
-     * this, the same anime on ADH and AD would show as two separate cards.
-     * When an AD post matches an ADH-only card, the ADH card gets the AD link
-     * attached and the AD-only duplicate is NOT created.
-     */
-    private fun mergeAd(ddaAll: List<Anime>, adPosts: List<AdhInfo>): List<Anime> {
-        if (adPosts.isEmpty()) return ddaAll
-        val byKey = HashMap<String, Anime>()
-        for (a in ddaAll) for (k in Titles.keys(a.title)) byKey[k] = a
-
-        // Fallback index for AD posts whose wording no exact key can match.
-        // Keyed by season so "Season 1" of two different shows can't collide,
-        // and looked up through the shared token index so it stays cheap.
-        val tokensById = HashMap<Int, Set<String>>()
-        val bySeasonToken = HashMap<String, MutableList<Anime>>()
-        for (a in ddaAll) {
-            val t = Titles.baseTokens(a.title)
-            if (t.isEmpty()) continue
-            tokensById[a.id] = t
-            val season = Titles.baseAndSeason(Titles.clean(a.title)).second
-            for (w in t) bySeasonToken.getOrPut("$season|$w") { mutableListOf() }.add(a)
-        }
-        fun fuzzyHit(post: AdhInfo): Anime? {
-            val t = Titles.baseTokens(post.displayTitle)
-            if (t.isEmpty()) return null
-            val season = Titles.baseAndSeason(Titles.clean(post.displayTitle)).second
-            return t.asSequence()
-                .flatMap { w -> bySeasonToken["$season|$w"].orEmpty().asSequence() }
-                .distinctBy { it.id }
-                .firstOrNull { Titles.sameShow(t, tokensById[it.id].orEmpty()) }
-        }
-
-        val merged = ddaAll.toMutableList()
-        // id -> index. `merged.indexOfFirst { it.id == hit.id }` scanned the
-        // whole catalog for EVERY matched post — with ~600 posts and ~600 cards
-        // that is over 300k comparisons per merge, and the feed merges twice
-        // (AD, then TW) on every rebuild. Replaced by a map built once.
-        val indexById = HashMap<Int, Int>(merged.size * 2)
-        for (i in merged.indices) indexById[merged[i].id] = i
-        val adOnly = ArrayList<Anime>()
-        for (post in adPosts) {
-            val keys = Titles.keys(post.displayTitle)
-            val hit = keys.firstNotNullOfOrNull { byKey[it] }
-                ?: fuzzyHit(post)
-            if (hit != null) {
-                adByAnimeId[hit.id] = post
-                val i = indexById[hit.id] ?: -1
-                if (i >= 0) {
-                    merged[i] = merged[i]
-                        .copy(adPostId = post.postId, adEpisodesUrl = post.episodesUrl)
-                }
-            } else {
-                // Skip if this id would collide with the TW-only tier (guard only).
-                if (post.postId + AD_ID_OFFSET >= TW_ID_OFFSET) continue
-                val id = -(post.postId + AD_ID_OFFSET)
-                adByAnimeId[id] = post
-                adOnly.add(
-                    Anime(
-                        id = id,
-                        slug = post.slug,
-                        title = post.displayTitle,
-                        synopsis = post.synopsis,
-                        posterUrl = post.posterUrl,
-                        link = post.link,
-                        publishedAt = post.date,
-                        updatedAt = post.modified,
-                        adPostId = post.postId,
-                        adEpisodesUrl = post.episodesUrl,
-                    ),
-                )
-            }
-        }
-        return merged + adOnly
-    }
-
-    /**
      * Merge ToonWorld4All posts into the anime list.
-     * Same pattern as mergeAd: match by title key, then fuzzy. Unmatched
+     * Same pattern as the ADH merge: match by title key, then fuzzy. Unmatched
      * posts become TW-only entries with -(postId + TW_ID_OFFSET) ids.
      */
     private fun mergeTw(ddaAll: List<Anime>, twPosts: List<TwInfo>): List<Anime> {
@@ -1189,11 +1026,11 @@ class AnimeRepository(
      *
      * When cross-site matching fails (romaji vs English title, different season
      * numbering, one site wording the name differently), the same anime arrives
-     * as separate ADH-only / AD-only / DDA cards. The old pass merely parked
+     * as separate ADH-only / TW-only cards. The old pass merely parked
      * them next to each other, so the user still saw the same show two or three
      * times, and each copy carried only its own site's badge and servers.
      *
-     * Grouping is two-tier, because exact keys alone left most AnimeDrive cards
+     * Grouping is two-tier, because exact keys alone left most cross-site cards
      * unmatched:
      *  1. exact title key (base + season), then
      *  2. SAME SEASON + a strong token-set match ([Titles.sameShow]) — this is
@@ -1203,7 +1040,7 @@ class AnimeRepository(
      *
      * The group is then fused: one card keeps the richest identity (poster,
      * synopsis, English title) and absorbs the others' source links, so its
-     * badges and its server list agree. [adhByAnimeId] / [adByAnimeId] are
+     * badges and its server list agree. [adhByAnimeId] / [twByAnimeId] are
      * re-pointed at the surviving id — [episodes] reads those maps, so without
      * the re-point the absorbed source's episodes would vanish.
      *
@@ -1302,36 +1139,30 @@ class AnimeRepository(
     private fun fuse(cards: List<Anime>): Anime {
         // Richest first: a card carrying more sites beats a lone twin, and a
         // DDA-backed card (positive id) carries the poster/synopsis/episodes.
-        // TW/AD also count: a fused "TW+AD" is better than a lone TW-only one.
+        // Both cross-site sources count: a fused "ADH+TW" is better than a
+        // lone TW-only one.
         val primary = cards.minByOrNull { a ->
             when {
-                a.adhPostId != null && a.id > 0 && a.adPostId != null && a.twPostId != null -> 0  // ALL
+                a.adhPostId != null && a.id > 0 && a.twPostId != null -> 0  // ALL
                 a.adhPostId != null && a.id > 0 -> 1   // merged with DDA
                 a.id > 0 -> 2                          // DDA only
                 a.adhPostId != null && a.twPostId != null -> 3  // ADH+TW
                 a.adhPostId != null -> 4               // ADH-only
-                a.adPostId != null && a.twPostId != null -> 5   // AD+TW
-                a.adPostId != null -> 6                // AD-only
                 else -> 7                              // TW-only
             }
         } ?: cards.first()
         val others = cards.filter { it !== primary }
 
         val adhSource = cards.firstOrNull { it.adhPostId != null }
-        val adSource = cards.firstOrNull { it.adPostId != null }
         val twSource = cards.firstOrNull { it.twPostId != null }
         val fused = primary.copy(
             // ADH titles are English and carry the season — the best label we
-            // have. AD is English too and is preferred over a romaji primary
-            // (a DDA-only card outranks AD in [primary], so without this an
-            // AD+DDA group kept the romaji DDA title).
-            title = adhSource?.title ?: adSource?.title ?: primary.title,
+            // have, so it outranks whatever the surviving card was called.
+            title = adhSource?.title ?: primary.title,
             synopsis = primary.synopsis.ifBlank { others.firstOrNull { it.synopsis.isNotBlank() }?.synopsis.orEmpty() },
             posterUrl = primary.posterUrl.ifBlank { others.firstOrNull { it.posterUrl.isNotBlank() }?.posterUrl.orEmpty() },
             adhPostId = primary.adhPostId ?: adhSource?.adhPostId,
             adhEpisodesUrl = primary.adhEpisodesUrl ?: adhSource?.adhEpisodesUrl,
-            adPostId = primary.adPostId ?: adSource?.adPostId,
-            adEpisodesUrl = primary.adEpisodesUrl ?: adSource?.adEpisodesUrl,
             twPostId = primary.twPostId ?: twSource?.twPostId,
             twEpisodesUrl = primary.twEpisodesUrl ?: twSource?.twEpisodesUrl,
             // Recency/first-release across every copy.
@@ -1346,14 +1177,13 @@ class AnimeRepository(
         // looks up the absorbed card's id and finds nothing.
         for (c in others) {
             adhByAnimeId[c.id]?.let { adhByAnimeId.putIfAbsent(fused.id, it) }
-            adByAnimeId[c.id]?.let { adByAnimeId.putIfAbsent(fused.id, it) }
             twByAnimeId[c.id]?.let { twByAnimeId.putIfAbsent(fused.id, it) }
         }
         return fused
     }
 
     /**
-     * Search across all four sites, ranked by how well each result's TITLE
+     * Search across both sites, ranked by how well each result's TITLE
      * matches the query.
      *
      * ACCURACY — WordPress' `search` parameter matches the post BODY as well as
@@ -1367,8 +1197,8 @@ class AnimeRepository(
      * ("slime reincarnated") or typos, and those are exactly what a TV remote's
      * on-screen keyboard produces.
      *
-     * SPEED — two things made searches slow: every press re-asked all four
-     * sites (the screen debounces, but back-navigation and the season switcher
+     * SPEED — two things made searches slow: every press re-asked both sites
+     * (the screen debounces, but back-navigation and the season switcher
      * re-ran the whole thing), and every merge re-scraped pages it had already
      * seen. Results are cached per normalized query for [SEARCH_TTL_MS] on a
      * small LRU, and the merge runs the feed lane ([Network.feed]), which
@@ -1382,7 +1212,6 @@ class AnimeRepository(
         coroutineScope {
             // ADH first-class: WP search + a local scan of the cached catalog.
             val adhDeferred = async { runCatching { adh.search(query) }.getOrDefault(emptyList()) }
-            val adDeferred = async { runCatching { ad.search(query) }.getOrDefault(emptyList()) }
             val twDeferred = async { runCatching { tw.search(query) }.getOrDefault(emptyList()) }
             val qTokens = SearchMatch.tokens(query)
             val scannable = qNorm.length >= SearchMatch.MIN_QUERY_LENGTH
@@ -1393,11 +1222,9 @@ class AnimeRepository(
             fun strictHit(title: String): Boolean =
                 scannable && SearchMatch.tier(title, qNorm, qTokens) > SearchMatch.TIER_NONE
             var fromAdhCatalog = adhCatalog?.value.orEmpty().filter { strictHit(it.displayTitle) }
-            var fromAdCatalog = adCatalog?.value.orEmpty().filter { strictHit(it.displayTitle) }
             var fromTwCatalog = twCatalog?.value.orEmpty().filter { strictHit(it.displayTitle) }
 
             val adhSearch = adhDeferred.await()
-            val adSearch = adDeferred.await()
             val twSearch = twDeferred.await()
 
             // TYPO PASS — only when NOTHING matched a title strictly. An answer
@@ -1405,9 +1232,8 @@ class AnimeRepository(
             // every key press: this box has few cores and little RAM. A dead end
             // is the one case where the scan is worth its cost, because the
             // viewer is looking at "No results".
-            val anyStrict = fromAdhCatalog.isNotEmpty() || fromAdCatalog.isNotEmpty() ||
-                fromTwCatalog.isNotEmpty() ||
-                (adhSearch + adSearch).any {
+            val anyStrict = fromAdhCatalog.isNotEmpty() || fromTwCatalog.isNotEmpty() ||
+                adhSearch.any {
                     SearchMatch.tier(it.displayTitle, qNorm, qTokens) > SearchMatch.TIER_NONE
                 } ||
                 twSearch.any { SearchMatch.tier(it.displayTitle, qNorm, qTokens) > SearchMatch.TIER_NONE }
@@ -1415,12 +1241,10 @@ class AnimeRepository(
                 fun typoHit(title: String): Boolean =
                     SearchMatch.fuzzyTier(title, qTokens) > SearchMatch.TIER_NONE
                 fromAdhCatalog = adhCatalog?.value.orEmpty().filter { typoHit(it.displayTitle) }
-                fromAdCatalog = adCatalog?.value.orEmpty().filter { typoHit(it.displayTitle) }
                 fromTwCatalog = twCatalog?.value.orEmpty().filter { typoHit(it.displayTitle) }
             }
 
             val adhResults = (adhSearch + fromAdhCatalog).distinctBy { it.postId }
-            val adResults = (adSearch + fromAdCatalog).distinctBy { it.postId }
             val twResults = (twSearch + fromTwCatalog).distinctBy { it.postId }
             // Feed lane: a search is a critical path too, and the background
             // slug sweep finishes whatever this small budget skips.
@@ -1431,7 +1255,7 @@ class AnimeRepository(
             // all as separate entries. Upcoming placeholders stay hidden here
             // as well.
             val ranked = rankSearch(
-                collapseDuplicates(attachKnownSources(mergeTw(mergeAd(merged, adResults), twResults)))
+                collapseDuplicates(attachKnownSources(mergeTw(merged, twResults)))
                     .let { pruneEmpty(it) },
                 query,
             )
@@ -1534,25 +1358,7 @@ class AnimeRepository(
                 twEpisodesUrl = info.episodesUrl,
             ).also { animeCache[id] = Cached(System.currentTimeMillis(), it) }
         }
-        // AD-only anime (id <= -AD_ID_OFFSET, but > -TW_ID_OFFSET) live entirely on AnimeDrive.
-        if (id <= -AD_ID_OFFSET && id > -TW_ID_OFFSET) {
-            val adPostId = -id - AD_ID_OFFSET
-            val info = adByAnimeId[id] ?: ad.post(adPostId)?.also { adByAnimeId[id] = it }
-                ?: throw java.io.IOException("AnimeDrive post $adPostId not found")
-            return@withContext Anime(
-                id = id,
-                slug = info.slug,
-                title = info.displayTitle,
-                synopsis = info.synopsis,
-                posterUrl = info.posterUrl,
-                link = info.link,
-                publishedAt = info.date,
-                updatedAt = info.modified,
-                adPostId = info.postId,
-                adEpisodesUrl = info.episodesUrl,
-            ).also { animeCache[id] = Cached(System.currentTimeMillis(), it) }
-        }
-        // ADH-only anime (negative id, but > -AD_ID_OFFSET) live on AnimeDubHindi.
+        // ADH-only anime (every other negative id) live on AnimeDubHindi.
         if (id < 0) {
             val info = adhByAnimeId[id] ?: adh.post(-id)?.also { adhByAnimeId[id] = it }
                 ?: throw java.io.IOException("ADH post ${-id} not found")
@@ -1577,30 +1383,8 @@ class AnimeRepository(
     }
 
     /**
-     * Find the AnimeDrive post for an anime the feed merge didn't cover —
-     * the AD counterpart of [findAdhFor], minus the slug machinery (AD posts
-     * carry no "Watch online" link back to DDA, so title matching is all we
-     * have). Catalog first, then AD's own search.
-     */
-    private suspend fun findAdFor(a: Anime): AdhInfo? = withContext(Dispatchers.IO) {
-        val myKeys = Titles.keys(a.title)
-        val myTokens = Titles.baseTokens(a.title)
-        val mySeason = Titles.baseAndSeason(Titles.clean(a.title)).second
-        fun matches(post: AdhInfo): Boolean {
-            if (Titles.keys(post.displayTitle).any { it in myKeys }) return true
-            if (Titles.baseAndSeason(Titles.clean(post.displayTitle)).second != mySeason) return false
-            return Titles.sameShow(myTokens, Titles.baseTokens(post.displayTitle))
-        }
-        adCatalog?.value.orEmpty().firstOrNull(::matches)?.let { return@withContext it }
-        val (englishBase, _) = Titles.baseAndSeason(a.title)
-        runCatching { ad.search(Titles.searchQuery(englishBase)) }
-            .getOrDefault(emptyList())
-            .firstOrNull(::matches)
-    }
-
-    /**
      * Find the ToonWorld4All post for an anime the feed merge didn't cover.
-     * Same pattern as findAdFor: title-key match from the catalog, then search.
+     * Same pattern as findAdhFor: title-key match from the catalog, then search.
      */
     private suspend fun findTwFor(a: Anime): TwInfo? = withContext(Dispatchers.IO) {
         val myKeys = Titles.keys(a.title)
@@ -1619,8 +1403,8 @@ class AnimeRepository(
     }
 
     /**
-     * Find the AnimeDubHindi post for a card the feed built without one (an
-     * AnimeDrive-only or ToonWorld4All-only card).
+     * Find the AnimeDubHindi post for a card the feed built without one (a
+     * ToonWorld4All-only card).
      *
      * The catalog runs FIRST and the site's own search second: ADH's WP search
      * matches the post BODY, so a title that does not appear verbatim in a
@@ -1693,25 +1477,6 @@ class AnimeRepository(
                 }
             }
 
-            // AD-only anime (id <= -AD_ID_OFFSET, but > -TW_ID_OFFSET): fetch from AnimeDrive only.
-            if (animeId <= -AD_ID_OFFSET && animeId > -TW_ID_OFFSET) {
-                val adPostId = -animeId - AD_ID_OFFSET
-                val adInfo = adByAnimeId[animeId] ?: ad.post(adPostId)?.also { adByAnimeId[animeId] = it }
-                val adPage = adInfo?.let { adEpisodePage(it.episodesUrl) } ?: AdhEpisodePage(emptyList())
-                return@coroutineScope adPage.episodes.map { h ->
-                    Episode(
-                        id = -(animeId.hashCode() * 1000 + h.number),
-                        number = "Episode ${h.number}",
-                        numberInt = h.number,
-                        title = "",
-                        thumbnail = "",
-                        hubLinks = h.links.filter { it.hoster in STREAMABLE_HOSTERS },
-                    )
-                }.filter { it.hubLinks.isNotEmpty() }.sortedBy { it.numberInt }.also {
-                    if (it.isNotEmpty()) episodesCache[animeId] = Cached(System.currentTimeMillis(), it)
-                }
-            }
-
             // ADH-only anime may need their post re-fetched (e.g. Continue
             // Watching straight after process death, before any feed load).
             // DDA anime missing their ADH match (older ADH post outside the
@@ -1731,12 +1496,11 @@ class AnimeRepository(
             // finished.) findAdhFor is cheap after the first time: learned
             // slugs persist and adhlinks pages are cached.
             //
-            // MUST run BEFORE the AnimeDrive/ToonWorld lookups below: after a
-            // cold process death those maps start empty, and anime() (called
-            // here on a miss) is what repopulates all three via findAdhFor /
-            // findAdFor / findTwFor. Reading them first left AD/TW null even
-            // though the warm-up had just filled their maps — merged anime
-            // then opened with ADH servers only.
+            // MUST run BEFORE the ToonWorld lookup below: after a cold process
+            // death those maps start empty, and anime() (called here on a miss)
+            // is what repopulates them via findAdhFor / findTwFor. Reading them
+            // first left TW null even though the warm-up had just filled its
+            // map — merged anime then opened with ADH servers only.
             if (adhInfo == null && animeId > 0) {
                 val a = animeCache[animeId]?.value ?: runCatching { anime(animeId) }.getOrNull()
                 if (a != null) {
@@ -1752,11 +1516,11 @@ class AnimeRepository(
             // This is the only source that answers plain HTTP, and it is the
             // one every card is built from, so its page is fetched and parsed
             // by itself and handed straight to [onPartial]. Everything below
-            // (AnimeDrive's WebView page, one T4A page per episode) can take
-            // seconds to tens of seconds; making the episode grid wait for
-            // them is what "the detail page takes too long" was. Awaiting ADH
-            // here instead of inside an async also means the first paint is
-            // not queued behind the on-demand AD/TW searches further down.
+            // (one T4A page per episode) can take seconds to tens of seconds;
+            // making the episode grid wait for it is what "the detail page
+            // takes too long" was. Awaiting ADH here instead of inside an
+            // async also means the first paint is not queued behind the
+            // on-demand TW search further down.
             val adhPage = adhInfo?.let { info -> adhEpisodePage(info.episodesUrl) }
             val hub = adhPage?.episodes.orEmpty()
                 .filter { it.number in 1..MAX_HUB_EPISODE_NUMBER }
@@ -1801,27 +1565,6 @@ class AnimeRepository(
             // Paint what ADH proved, NOW.
             if (hub.isNotEmpty()) onPartial(mergeEpisodes(hub))
 
-            // AnimeDrive info — read AFTER the ADH warm-up above, plus its own
-            // on-demand search so an AD post outside the merge window still
-            // contributes servers on detail open (same pattern as findAdhFor).
-            // EVERY card, whatever its id sign. This used to be gated behind
-            // `animeId > 0` — i.e. only a card that had matched a DesiDubAnime
-            // entry ever searched AnimeDrive on demand. With that catalogue gone
-            // every card has a NEGATIVE id, so the lookup never ran and the
-            // episode list came back AnimeDubHindi-only: the "card shows
-            // ADH + AD + T4A, but the player only had ADH" report.
-            var adInfo = adByAnimeId[animeId]
-            if (adInfo == null) {
-                val a = animeCache[animeId]?.value ?: runCatching { anime(animeId) }.getOrNull()
-                if (a != null) {
-                    adInfo = findAdFor(a)?.also {
-                        adByAnimeId[animeId] = it
-                        invalidateFeed()
-                    }
-                }
-            }
-            var adHubDeferred = adInfo?.let { info -> async { adEpisodePage(info.episodesUrl) } }
-
             // ToonWorld4All — same treatment. T4A now serves ONE PAGE PER
             // EPISODE, so every page of the post is fetched, not just the first.
             var twInfo = twByAnimeId[animeId]
@@ -1840,15 +1583,6 @@ class AnimeRepository(
             // ToonWorld4All gets the same on-demand treatment.
             // (Moved ABOVE the awaits — see the ADH block comment.)
 
-            val adPage = adHubDeferred?.await()
-            val adHub = adPage?.episodes.orEmpty()
-                .filter { it.number in 1..MAX_HUB_EPISODE_NUMBER }
-                .map { ep ->
-                    HubEpisode(
-                        number = ep.number,
-                        links = ep.links.filter { it.hoster in STREAMABLE_HOSTERS },
-                    )
-                }.filter { it.links.isNotEmpty() }
             val twHub = twHubDeferred?.await().orEmpty()
                 .filter { it.number in 1..MAX_HUB_EPISODE_NUMBER }
                 .map { tw ->
@@ -1860,7 +1594,6 @@ class AnimeRepository(
 
             // Debug: Log what was collected
             adhInfo?.let { recordProbe("adh:${it.postId}", hub.size, adhPage?.ok == true) }
-            adInfo?.let { recordProbe("ad:${it.postId}", adHub.size, adPage?.ok == true) }
             // TW is one page per episode; the merged list cannot say whether a
             // short list came from a parse failure, so its proof comes from the
             // background verifier ([twProbe]) alone.
@@ -1868,19 +1601,16 @@ class AnimeRepository(
             if (hub.isNotEmpty()) {
                 me.desidubanime.tv.data.DebugLog.log("episodes", "ADH: ${hub.size} episodes (${hub.map { it.number }.joinToString(",")})")
             }
-            if (adHub.isNotEmpty()) {
-                me.desidubanime.tv.data.DebugLog.log("episodes", "AD: ${adHub.size} episodes (${adHub.map { it.number }.joinToString(",")})")
-            }
             if (twHub.isNotEmpty()) {
                 me.desidubanime.tv.data.DebugLog.log("episodes", "TW: ${twHub.size} episodes (${twHub.map { it.number }.joinToString(",")})")
             }
 
             // EVERY source's links for a number become that episode's
-            // servers: AnimeDubHindi first (its parse order), then AnimeDrive,
-            // then ToonWorld4All. A number only T4A carries is still a real
+            // servers: AnimeDubHindi first (its parse order), then
+            // ToonWorld4All. A number only T4A carries is still a real
             // episode — its rows are marked "· unlock" in the menu, never hidden.
             // (The dedup key includes the source — see [mergeEpisodes]/[linkKey].)
-            val merged = mergeEpisodes(hub, adHub, twHub)
+            val merged = mergeEpisodes(hub, twHub)
             merged.also {
                 // NEVER cache an empty list — a transient miss on a fresh
                 // upload would otherwise stick as "0 episodes" for the TTL.
@@ -1901,17 +1631,6 @@ class AnimeRepository(
         // "no hub links" until the TTL runs out.
         if (page.episodes.isNotEmpty()) {
             adhPageCache[url] = Cached(System.currentTimeMillis(), page)
-        }
-        return page
-    }
-
-    /** link.animedrive.in page cache — same pattern as [adhEpisodePage]. */
-
-    private suspend fun adEpisodePage(url: String, client: OkHttpClient = Network.client): AdhEpisodePage {
-        adPageCache[url].fresh(EPISODES_TTL_MS)?.let { return it }
-        val page = ad.episodePage(url, client)
-        if (page.episodes.isNotEmpty()) {
-            adPageCache[url] = Cached(System.currentTimeMillis(), page)
         }
         return page
     }
@@ -2030,8 +1749,7 @@ class AnimeRepository(
         /** Idle window required before a background job may begin. */
         const val QUIET_BEFORE_BACKGROUND_MS = 2_000L
         const val TOKEN_BUCKET_LIMIT = 60          // words shared by more cards than this carry no signal for dedup
-        const val AD_ID_OFFSET = 1_000_000         // AD-only ids: -(postId + offset), keeps them distinct from ADH-only (-postId)
-        const val TW_ID_OFFSET = 2_000_000         // TW-only ids: -(postId + offset), keeps them distinct from ADH-only (-postId) and AD-only
+        const val TW_ID_OFFSET = 2_000_000         // TW-only ids: -(postId + offset), distinct from ADH-only (-postId)
 
         /**
          * Sanity cap on hub episode numbers. The scrapers used to mint

@@ -51,7 +51,6 @@ fun SettingsScreen(onBack: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var url by remember { mutableStateOf("") }
-    var adUrl by remember { mutableStateOf("") }
     var twUrl by remember { mutableStateOf("") }
     var saved by remember { mutableStateOf(false) }
     var maintenance by remember { mutableStateOf<String?>(null) }
@@ -65,7 +64,6 @@ fun SettingsScreen(onBack: () -> Unit) {
 
     LaunchedEffect(Unit) {
         url = settings.adhBase()
-        adUrl = settings.adBase()
         twUrl = settings.twBase()
         // Keep a previous run's result visible when the screen is reopened.
         if (updateState is UpdateState.Idle) UpdateManager.note(null)
@@ -111,23 +109,6 @@ fun SettingsScreen(onBack: () -> Unit) {
         )
 
         Spacer(Modifier.height(16.dp))
-        Text("AnimeDrive website URL", style = MaterialTheme.typography.titleMedium)
-        Text(
-            "If AnimeDrive (AD) domain changes, put the new link here. Feed will refresh after save.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(vertical = 8.dp),
-        )
-        OutlinedTextField(
-            value = adUrl,
-            onValueChange = { adUrl = it; saved = false },
-            modifier = Modifier.fillMaxWidth(0.7f).padding(vertical = 8.dp),
-            singleLine = true,
-            colors = fieldColors,
-            label = { Text(me.desidubanime.tv.data.settings.AppSettings.DEFAULT_AD_BASE) },
-        )
-
-        Spacer(Modifier.height(16.dp))
         Text("ToonWorld4All website URL", style = MaterialTheme.typography.titleMedium)
         Text(
             "If ToonWorld4All (T4A) domain changes, put the new link here. Feed will refresh after save.",
@@ -148,13 +129,11 @@ fun SettingsScreen(onBack: () -> Unit) {
             Button(onClick = {
                 scope.launch {
                     settings.setAdhBaseUrl(url)
-                    settings.setAdBaseUrl(adUrl)
                     settings.setTwBaseUrl(twUrl)
                     // Old-domain posts/cards must not linger: drop them so the
                     // next feed/detail load re-scrapes from the new sites.
                     ServiceLocator.repository.invalidateAllSourceCaches()
                     url = settings.adhBase()
-                    adUrl = settings.adBase()
                     twUrl = settings.twBase()
                     saved = true
                 }
@@ -163,11 +142,9 @@ fun SettingsScreen(onBack: () -> Unit) {
             Button(onClick = {
                 scope.launch {
                     settings.setAdhBaseUrl("")
-                    settings.setAdBaseUrl("")
                     settings.setTwBaseUrl("")
                     ServiceLocator.repository.invalidateAllSourceCaches()
                     url = settings.adhBase()
-                    adUrl = settings.adBase()
                     twUrl = settings.twBase()
                     saved = true
                 }

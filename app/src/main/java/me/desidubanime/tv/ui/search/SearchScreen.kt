@@ -169,7 +169,7 @@ fun SearchScreen(
                             style = MaterialTheme.typography.titleMedium,
                         )
                         Text(
-                            "AnimeDubHindi, AnimeDrive and ToonWorld4All are searched " +
+                            "AnimeDubHindi and ToonWorld4All are searched " +
                                 "together, so a title missing on one site still shows up.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,

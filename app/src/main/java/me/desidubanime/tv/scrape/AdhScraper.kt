@@ -136,7 +136,7 @@ class AdhScraper(private val settings: AppSettings) {
         }
         // An interstitial is not an empty season. Reporting it as one would let
         // the empty-card pruner hide a title that is simply unreachable today.
-        if (AdPageBrowser.looksLikeChallenge(html)) {
+        if (ChallengePage.looksLikeChallenge(html)) {
             me.desidubanime.tv.data.DebugLog.log("ADH-scrape", "episode page is a challenge page - unknown, not empty")
             return AdhEpisodePage(emptyList(), ok = false)
         }

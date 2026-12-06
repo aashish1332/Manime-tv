@@ -1,10 +1,10 @@
 package me.desidubanime.tv.scrape
 
 /**
- * File-host detection shared by the ADH and AnimeDrive scrapers. Both sites
+ * File-host detection shared by the ADH and ToonWorld scrapers. Both sites
  * point at the same hoster ecosystem (HubCloud, GDFlix, FilePress, FileBee…)
  * under rotating domains — always identify the hoster from the URL HOST, never
- * from the page text (AD labels them with emojis: "☁️ HubCloud", "🟣 FilePress").
+ * from the page text (a page may label them with emojis: "☁️ HubCloud", …).
  */
 object Hosters {
 

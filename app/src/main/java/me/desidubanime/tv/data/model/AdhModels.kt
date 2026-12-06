@@ -39,7 +39,6 @@ data class AdhInfo(
 /** Which site a hub link was scraped from — both carry HubCloud, GDFlix, … */
 enum class LinkSource(val label: String) {
     ADH("ADH"),
-    AD("AnimeDrive"),
     TW("ToonWorld"),
 }
 
@@ -53,8 +52,8 @@ data class HubLink(
     /**
      * Which SITE supplied the link. Both sites host the same file hosts, so
      * "HubCloud · 720p" alone is ambiguous — the user could not tell an ADH
-     * server from an AnimeDrive one, or notice when only one site's links were
-     * showing. The player labels every option with this.
+     * server from a ToonWorld4All one, or notice when only one site's links
+     * were showing. The player labels every option with this.
      */
     val source: LinkSource = LinkSource.ADH,
 )
@@ -72,7 +71,7 @@ data class AdhEpisodePage(
      * True when the page was really fetched and parsed. FALSE means "unknown"
      * (Cloudflare challenge, timeout, non-2xx): the page may well have
      * episodes, so it must never be remembered as an empty one — that is how
-     * a gated link.animedrive.in would hide a real AnimeDrive-only title.
+     * a gated episode host would hide a title that really does have episodes.
      */
     val ok: Boolean = true,
 )

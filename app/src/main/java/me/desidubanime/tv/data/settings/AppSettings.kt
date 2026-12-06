@@ -22,7 +22,6 @@ private val Context.settingsDataStore: DataStore<Preferences> by preferencesData
 class AppSettings(private val context: Context) {
 
     private val adhKey = stringPreferencesKey("adh_base_url")
-    private val adKey = stringPreferencesKey("ad_base_url")
     private val twKey = stringPreferencesKey("tw_base_url")
     private val showPlayerLogsKey = booleanPreferencesKey("show_player_logs")
     private val frameStatsKey = booleanPreferencesKey("frame_stats")
@@ -40,20 +39,6 @@ class AppSettings(private val context: Context) {
         context.settingsDataStore.edit { prefs ->
             val normalized = normalize(raw)
             if (normalized.isBlank()) prefs.remove(adhKey) else prefs[adhKey] = normalized
-        }
-    }
-
-    /** AnimeDrive.in — domain editable too, so a rotation never needs a rebuild. */
-    val adBaseUrl: Flow<String> = context.settingsDataStore.data.map { prefs ->
-        prefs[adKey]?.takeIf { it.isNotBlank() } ?: DEFAULT_AD_BASE
-    }
-
-    suspend fun adBase(): String = adBaseUrl.first()
-
-    suspend fun setAdBaseUrl(raw: String) {
-        context.settingsDataStore.edit { prefs ->
-            val normalized = normalize(raw)
-            if (normalized.isBlank()) prefs.remove(adKey) else prefs[adKey] = normalized
         }
     }
 
@@ -147,7 +132,6 @@ class AppSettings(private val context: Context) {
 
     companion object {
         const val DEFAULT_ADH_BASE = "https://www.animedubhindi.link"
-        const val DEFAULT_AD_BASE = "https://animedrive.in"
         const val DEFAULT_TW_BASE = "https://toonworld4all.me"
     }
 }

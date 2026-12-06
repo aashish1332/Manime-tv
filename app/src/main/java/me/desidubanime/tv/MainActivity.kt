@@ -219,8 +219,7 @@ private fun AppNav() {
                     scope.launch {
                         val startedAt = System.currentTimeMillis()
                         // ROOT CAUSE OF THE DEAD CARD: episodes() resolves the
-                        // whole fan-out — AnimeDubHindi, then AnimeDrive's page
-                        // through an offscreen WebView (up to 25 s) and one
+                        // whole fan-out — AnimeDubHindi first, then one
                         // ToonWorld4All page PER EPISODE — and resume was the
                         // one caller that waited for all of it before
                         // navigating anywhere. The detail screen was taught to
@@ -297,8 +296,8 @@ private fun AppNav() {
                                 "${System.currentTimeMillis() - startedAt}ms) @ ${entry.positionMs}ms",
                         )
                         nav.navigate(Routes.player(index))
-                        // AnimeDrive and ToonWorld4All answer later than ADH.
-                        // Wait for them and fold their extra links into the
+                        // ToonWorld4All answers later than ADH. Wait for it and
+                        // fold its extra links into the
                         // episode already playing — the same servers the
                         // detail page offers, without making the viewer wait
                         // on Home for them.

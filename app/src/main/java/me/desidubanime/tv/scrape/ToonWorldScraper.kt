@@ -148,7 +148,7 @@ class ToonWorldScraper(private val settings: AppSettings) {
         } catch (e: Exception) {
             return TwEpisodePage(emptyList(), ok = false)
         }
-        if (AdPageBrowser.looksLikeChallenge(html)) {
+        if (ChallengePage.looksLikeChallenge(html)) {
             DebugLog.log("T4A-scrape", "episode page is a challenge page - unknown, not empty")
             return TwEpisodePage(emptyList(), ok = false)
         }

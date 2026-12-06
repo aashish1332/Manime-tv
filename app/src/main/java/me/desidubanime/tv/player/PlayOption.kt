@@ -13,7 +13,7 @@ data class PlayOption(
     /** Which file host this link points to — "HubCloud", "GDFlix", "FilePress", etc. */
     val hoster: String = "HubCloud",
     /** Which SITE this option came from — shown in the menu so identical
-     *  hoster+quality options from ADH and AnimeDrive stay tellable apart. */
+     *  hoster+quality options from ADH and T4A stay tellable apart. */
     val sourceLabel: String? = null,
 ) {
     /**

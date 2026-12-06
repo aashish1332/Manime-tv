@@ -336,7 +336,6 @@ private fun InfoHeader(
                     // the server list can contain four sites' links.
                     val sources = listOfNotNull(
                         "ADH".takeIf { data.anime.hasAdh },
-                        "AD".takeIf { data.anime.hasAd },
                         "T4A".takeIf { data.anime.hasTw },
                     )
                     if (sources.isNotEmpty()) append("  ·  " + sources.joinToString(" · "))

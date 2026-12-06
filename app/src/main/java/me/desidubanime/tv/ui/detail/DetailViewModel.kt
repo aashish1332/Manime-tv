@@ -91,12 +91,11 @@ class DetailViewModel : ViewModel() {
                     )
                 }
 
-                // AnimeDubHindi answers in about a second; the AnimeDrive page
-                // can only be read through the WebView (up to its 25 s budget)
-                // and T4A costs one page per episode. Publishing the first
-                // source's list here means the grid, the Play button and the
-                // episode tiles are usable immediately instead of after the
-                // whole fan-out; the merged list replaces this a moment later.
+                // AnimeDubHindi answers in about a second; T4A costs one page
+                // per episode. Publishing the first source's list here means
+                // the grid, the Play button and the episode tiles are usable
+                // immediately instead of after the whole fan-out; the merged
+                // list replaces this a moment later.
                 val eps = repo.episodes(animeId) { partial ->
                     if (loadedId == animeId && partial.isNotEmpty()) {
                         _state.value = UiState.Success(pageOf(partial, lastSeen))
