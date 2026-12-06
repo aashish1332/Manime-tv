@@ -77,6 +77,27 @@ class EpisodeProbeStore(private val context: Context) {
     }
 
     /**
+     * Delete every probe recorded for a source this build no longer has.
+     *
+     * AnimeDrive wrote `ad:<postId>` keys. No merge can read them any more, so
+     * keeping them only leaves the file describing a dead site — and a later
+     * [flush] would carry them forward forever. Nothing is rewritten when the
+     * file is already clean, so this is free on every launch after the first.
+     */
+    fun dropRetired() {
+        synchronized(lock) {
+            pending.keys.removeAll { isRetired(it) }
+            val current = readLocked()
+            val kept = current.filterKeys { !isRetired(it) }
+            if (kept.size == current.size) return
+            write(kept)
+            known = kept
+        }
+    }
+
+    private fun isRetired(key: String): Boolean = key.startsWith(RETIRED_PREFIX)
+
+    /**
      * Merge + persist.
      *
      * WRITES ARE COALESCED. One detail open probes up to three sources, and the
@@ -144,5 +165,12 @@ class EpisodeProbeStore(private val context: Context) {
 
         /** One write per burst, not per probe. */
         const val FLUSH_DELAY_MS = 1_500L
+
+        /**
+         * Probe-key prefix of a source this app no longer scrapes — AnimeDrive
+         * (`ad:<postId>`). Kept only so old entries can be recognised and
+         * deleted; nothing writes it any more.
+         */
+        const val RETIRED_PREFIX = "ad:"
     }
 }

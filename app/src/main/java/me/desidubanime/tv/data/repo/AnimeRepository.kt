@@ -172,6 +172,10 @@ class AnimeRepository(
      */
     init {
         bgScope.launch {
+            // AnimeDrive's `ad:<postId>` probes were written by older builds and
+            // no merge can read them now; delete them instead of carrying them
+            // forward into every later flush.
+            runCatching { probeStore?.dropRetired() }
             runCatching { probeStore?.load() }.getOrNull().orEmpty()
                 .forEach { (k, v) -> episodeProbes.putIfAbsent(k, v) }
             if (episodeProbes.values.any { it.count == 0 && it.zeros >= ZERO_STRIKES }) {

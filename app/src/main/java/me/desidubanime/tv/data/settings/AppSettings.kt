@@ -22,6 +22,9 @@ private val Context.settingsDataStore: DataStore<Preferences> by preferencesData
 class AppSettings(private val context: Context) {
 
     private val adhKey = stringPreferencesKey("adh_base_url")
+
+    /** Written by builds that still scraped AnimeDrive; read only to delete it. */
+    private val retiredAdBaseKey = stringPreferencesKey("ad_base_url")
     private val twKey = stringPreferencesKey("tw_base_url")
     private val showPlayerLogsKey = booleanPreferencesKey("show_player_logs")
     private val frameStatsKey = booleanPreferencesKey("frame_stats")
@@ -54,6 +57,18 @@ class AppSettings(private val context: Context) {
             val normalized = normalize(raw)
             if (normalized.isBlank()) prefs.remove(twKey) else prefs[twKey] = normalized
         }
+    }
+
+    /**
+     * Forget the AnimeDrive base URL.
+     *
+     * That source is gone — its pages sit behind Cloudflare's JavaScript
+     * challenge — so nothing reads this preference any more. Leaving it would
+     * keep telling the app a source exists that it cannot use. Safe on every
+     * launch: DataStore writes nothing when the key is already absent.
+     */
+    suspend fun dropRetiredSourceSettings() {
+        context.settingsDataStore.edit { prefs -> prefs.remove(retiredAdBaseKey) }
     }
 
     /** Accepts "animedubhindi.xyz", "www.animedubhindi.xyz/", full https URLs … */

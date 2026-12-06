@@ -31,6 +31,13 @@ class App : Application(), ImageLoaderFactory {
         // composition (firstRunAt + a lookup per poster). Doing it here means
         // the grid reads an in-memory map instead of touching the disk while it
         // is trying to paint its first frames.
+        // Data older builds left behind for a source this one no longer has:
+        // the AnimeDrive base URL. Nothing reads it any more, so it is deleted
+        // rather than left claiming a site the app cannot reach. Off the main
+        // thread, and a no-op write once the key is gone.
+        me.desidubanime.tv.data.ServiceLocator.appScope.launch {
+            runCatching { me.desidubanime.tv.data.ServiceLocator.settings.dropRetiredSourceSettings() }
+        }
         me.desidubanime.tv.data.ServiceLocator.appScope.launch {
             runCatching { me.desidubanime.tv.data.ServiceLocator.seenStore.firstRunAt() }
         }
