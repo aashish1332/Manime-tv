@@ -31,12 +31,24 @@ class App : Application(), ImageLoaderFactory {
         // composition (firstRunAt + a lookup per poster). Doing it here means
         // the grid reads an in-memory map instead of touching the disk while it
         // is trying to paint its first frames.
-        // Data older builds left behind for a source this one no longer has:
-        // the AnimeDrive base URL. Nothing reads it any more, so it is deleted
-        // rather than left claiming a site the app cannot reach. Off the main
-        // thread, and a no-op write once the key is gone.
+        // Data older builds left behind for a source this one no longer has.
+        // The AnimeDrive base URL is deleted rather than left claiming a site
+        // the app cannot reach, and Continue Watching entries that point at an
+        // AnimeDrive-only id are dropped — they could only open a dead card.
+        // Off the main thread; both writes are skipped when there is nothing
+        // to remove, so later launches cost one comparison.
         me.desidubanime.tv.data.ServiceLocator.appScope.launch {
             runCatching { me.desidubanime.tv.data.ServiceLocator.settings.dropRetiredSourceSettings() }
+            val dropped = runCatching {
+                me.desidubanime.tv.data.ServiceLocator.watchHistory.dropRetired()
+            }.getOrDefault(0)
+            if (dropped > 0) {
+                me.desidubanime.tv.data.DebugLog.log(
+                    "history",
+                    "dropped $dropped Continue Watching entr${if (dropped == 1) "y" else "ies"} " +
+                        "for the retired source",
+                )
+            }
         }
         me.desidubanime.tv.data.ServiceLocator.appScope.launch {
             runCatching { me.desidubanime.tv.data.ServiceLocator.seenStore.firstRunAt() }

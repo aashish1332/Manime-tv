@@ -78,6 +78,28 @@ class WatchHistoryStore(private val context: Context) {
         context.historyDataStore.edit { prefs -> prefs.remove(key) }
     }
 
+    /**
+     * Drop entries that point at a source this build no longer has.
+     *
+     * AnimeDrive-only cards used ids of `-(postId + 1_000_000)`. That whole
+     * range is retired, so one of its entries can only open a dead card: the
+     * id resolves to no site and resume fails after a scrape round. Continue
+     * Watching must not keep offering it.
+     *
+     * Returns how many were removed; nothing is written when the list is
+     * already clean.
+     */
+    suspend fun dropRetired(): Int {
+        var removed = 0
+        context.historyDataStore.edit { prefs ->
+            val current = decode(prefs[key])
+            val kept = current.filterNot { isRetired(it.animeId) }
+            removed = current.size - kept.size
+            if (removed > 0) prefs[key] = json.encodeToString(kept)
+        }
+        return removed
+    }
+
     suspend fun remove(animeId: Int) {
         context.historyDataStore.edit { prefs ->
             prefs[key] = json.encodeToString(decode(prefs[key]).filter { it.animeId != animeId })
@@ -88,7 +110,21 @@ class WatchHistoryStore(private val context: Context) {
         if (raw.isNullOrBlank()) emptyList()
         else runCatching { json.decodeFromString<List<WatchEntry>>(raw) }.getOrDefault(emptyList())
 
+    /**
+     * AnimeDrive-only ids were `-(postId + 1_000_000)`, which sits above
+     * ToonWorld4All's `-(postId + 2_000_000)` tier and below ADH's `-postId`.
+     * Both of those are still live, so only this band is deleted.
+     */
+    private fun isRetired(animeId: Int): Boolean =
+        animeId <= -RETIRED_AD_ID_OFFSET && animeId > -TW_ID_OFFSET
+
     private companion object {
         const val MAX_ENTRIES = 20
+
+        /** Retired AnimeDrive-only id offset (see [isRetired]). */
+        const val RETIRED_AD_ID_OFFSET = 1_000_000
+
+        /** ToonWorld4All-only ids start at/below this; those cards still play. */
+        const val TW_ID_OFFSET = 2_000_000
     }
 }
