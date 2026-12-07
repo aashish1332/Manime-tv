@@ -24,12 +24,25 @@ import java.io.File
  * on the next build. The feed never depends on this store being healthy.
  */
 class EpisodeStampStore(context: Context) {
-    private val file = File(context.filesDir, "episode_stamps.json")
+    /**
+     * v2 — v1 folded ToonWorld4All stamps in. Those describe when T4A uploaded
+     * a series, not when its episode landed, and the record is monotonic, so
+     * keeping them would keep ranking cards by the late source forever. A new
+     * file starts the record clean; the old one is deleted below.
+     */
+    private val file = File(context.filesDir, "episode_stamps.v2.json")
     private val json = Json { ignoreUnknownKeys = true }
     private val lock = Any()
 
     /** animeId -> stamp, read once and kept in memory (the file is small). */
     private var known: MutableMap<Int, String>? = null
+
+    init {
+        // The pre-ADH-only record is dead data; drop it once.
+        runCatching {
+            File(context.filesDir, "episode_stamps.json").takeIf { it.exists() }?.delete()
+        }
+    }
 
     /**
      * Fold one build's stamps in, keeping the largest ever seen per anime, and

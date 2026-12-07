@@ -863,19 +863,35 @@ class AnimeRepository(
             // ADH's post modified stamp (bumped when new episode links go up).
             // Stamped onto each anime — the home screen compares it against the
             // per-anime "seen" stamp for NEW EPISODE badges.
+            /**
+             * ORDERING COMES FROM ANIMEDUBHINDI ALONE for every card it carries.
+             *
+             * ToonWorld4All republishes a series some time AFTER ADH, so its
+             * `modified` stamp says when T4A got round to uploading, not when
+             * the episode landed. Folding it into the sort moved the same
+             * episode around depending on which sites a card happened to match,
+             * and a T4A upload of an old show looked like a new episode. T4A
+             * stamps are used only for cards ADH does not carry at all — for
+             * those it is the only source there is.
+             */
             fun recency(a: Anime): String {
                 val adhMod = a.adhPostId?.let { adhByAnimeId[a.id]?.modified }.orEmpty()
+                if (adhMod.isNotBlank()) return adhMod
                 val twMod = a.twPostId?.let { twByAnimeId[a.id]?.modified }.orEmpty()
-                return maxOf(a.updatedAt, adhMod, twMod)
+                return maxOf(a.updatedAt, twMod)
             }
             // A release is "NEW" from when it first appeared on ANY site —
             // the EARLIER of the dates. (max() was wrong: ADH re-creating/
             // editing a post bumped an old show to the top of New Releases,
             // clashing with New Episodes.)
             fun released(a: Anime): String {
+                // Same rule as [recency]: ADH's own post date is the release
+                // date for anything ADH carries; T4A's later (or re-published)
+                // date must not age a card up or down.
                 val adhDate = a.adhPostId?.let { adhByAnimeId[a.id]?.date }.orEmpty()
+                if (adhDate.isNotBlank()) return adhDate
                 val twDate = a.twPostId?.let { twByAnimeId[a.id]?.date }.orEmpty()
-                val dates = listOf(a.publishedAt, adhDate, twDate).filter { it.isNotBlank() }
+                val dates = listOf(a.publishedAt, twDate).filter { it.isNotBlank() }
                 return dates.minOrNull() ?: a.publishedAt
             }
             // THE ROW'S ORDER MUST NOT DEPEND ON WHICH MERGE PRODUCED THE FEED.
