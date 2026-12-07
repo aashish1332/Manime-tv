@@ -4,6 +4,7 @@ import me.desidubanime.tv.data.DebugLog
 import me.desidubanime.tv.data.api.InteractionGate
 import me.desidubanime.tv.data.api.Network
 import me.desidubanime.tv.data.cache.EpisodeProbeStore
+import me.desidubanime.tv.data.cache.EpisodeStampStore
 import me.desidubanime.tv.data.cache.FeedCacheStore
 import me.desidubanime.tv.data.cache.ProbeEntry
 import me.desidubanime.tv.data.cache.FeedCursor
@@ -40,6 +41,8 @@ class AnimeRepository(
     private val settings: AppSettings,
     private val feedStore: FeedCacheStore? = null,
     private val probeStore: EpisodeProbeStore? = null,
+    /** Newest episode stamp ever seen per anime — see [EpisodeStampStore]. */
+    private val stampStore: EpisodeStampStore? = null,
 ) {
     private val adh = AdhScraper(settings)
     private val tw = ToonWorldScraper(settings)
@@ -652,7 +655,10 @@ class AnimeRepository(
             val merged = attachKnownSources(
                 collapseDuplicates(
                     mergeTw(mergedAdh, twDeferred.await())
-                        .sortedByDescending { maxOf(it.updatedAt, it.publishedAt) },
+                        .sortedWith(
+                            compareByDescending<Anime> { maxOf(it.updatedAt, it.publishedAt) }
+                                .thenBy { it.id },
+                        ),
                 ),
             )
                 .let { pruneEmpty(it) }
@@ -830,7 +836,11 @@ class AnimeRepository(
             // Recency order (each source's own modified stamp) so "All Anime"
             // renders newest-first — ADH-first merging appends AD-only / TW-only
             // cards at the end, which must not sink them out of the section.
-            all = withContext(mergeLane) { all.sortedByDescending { maxOf(it.updatedAt, it.publishedAt) } }
+            all = withContext(mergeLane) {
+                all.sortedWith(
+                    compareByDescending<Anime> { maxOf(it.updatedAt, it.publishedAt) }.thenBy { it.id },
+                )
+            }
 
             // Collapse near-duplicates into ONE card per anime: when matching
             // fails, the same show arrives as separate ADH-only / AD-only /
@@ -868,11 +878,24 @@ class AnimeRepository(
                 val dates = listOf(a.publishedAt, adhDate, twDate).filter { it.isNotBlank() }
                 return dates.minOrNull() ?: a.publishedAt
             }
+            // THE ROW'S ORDER MUST NOT DEPEND ON WHICH MERGE PRODUCED THE FEED.
+            // `recency` reads the per-source match maps, and those are
+            // PROGRESSIVE: empty after every process death, filled by the
+            // latest-100 window first and by the full catalogs seconds later.
+            // A card was therefore stamped from one site at launch and from two
+            // a moment after, so "New Episodes" reshuffled on every reopen even
+            // though nothing new had been published. The store keeps the newest
+            // stamp ever seen per anime and only ever raises it, so a card's
+            // place is stable until an episode genuinely lands.
+            val stampsNow = withContext(mergeLane) { all.associate { it.id to recency(it) } }
+            val stamps = runCatching { stampStore?.update(stampsNow) }.getOrNull() ?: stampsNow
             all = withContext(mergeLane) {
-                all.map { it.copy(latestEpisodeAt = recency(it), publishedAt = released(it)) }
+                all.map {
+                    it.copy(latestEpisodeAt = stamps[it.id].orEmpty(), publishedAt = released(it))
+                }
             }
-            val newEpisodes = all.sortedByDescending { it.latestEpisodeAt }.take(NEW_EPISODES_COUNT)
-            val newReleases = all.sortedByDescending { it.publishedAt }.take(NEW_RELEASES_COUNT)
+            val newEpisodes = all.sortedWith(NEW_EPISODES_ORDER).take(NEW_EPISODES_COUNT)
+            val newReleases = all.sortedWith(NEW_RELEASES_ORDER).take(NEW_RELEASES_COUNT)
 
             HomeFeed(newEpisodes = newEpisodes, newReleases = newReleases, all = all)
                 .also { feedCache = Cached(System.currentTimeMillis(), it) }
@@ -1716,6 +1739,24 @@ class AnimeRepository(
             .trim()
 
     private companion object {
+        /**
+         * Newest episode first — and a TOTAL order. With one key, equal stamps
+         * fell back to whatever order the merge happened to produce, so a tie
+         * was enough to reshuffle the row between builds. The tie-breakers make
+         * the order a function of the cards alone.
+         */
+        private val NEW_EPISODES_ORDER: Comparator<Anime> =
+            compareByDescending<Anime> { it.latestEpisodeAt }
+                .thenByDescending { it.publishedAt }
+                .thenByDescending { it.updatedAt }
+                .thenBy { it.id }
+
+        /** Newest release first, same total-order rule. */
+        private val NEW_RELEASES_ORDER: Comparator<Anime> =
+            compareByDescending<Anime> { it.publishedAt }
+                .thenByDescending { it.latestEpisodeAt }
+                .thenBy { it.id }
+
         const val NEW_RELEASES_COUNT = 12
         const val PAGE_SIZE = 30                   // sidebar catalog cards per page
         const val NEW_EPISODES_COUNT = 20

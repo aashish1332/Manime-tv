@@ -202,7 +202,7 @@ object UpdateManager {
             try {
                 val apk = ApkUpdater.download(
                     url = url,
-                    fileName = release.apkName.ifBlank { "manime-${release.versionLabel}.apk" },
+                    fileName = release.apkName.ifBlank { "dubanime-${release.versionLabel}.apk" },
                     expectedSha256 = release.sha256,
                 ) { read, total ->
                     _state.value = UpdateState.Downloading(read, total)
@@ -260,7 +260,7 @@ object UpdateManager {
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                 )
             }.onFailure { return "Couldn't open Settings: ${it.message}" }
-            return "Allow installs for Manime — the installer continues when you come back"
+            return "Allow installs for DubAnime — the installer continues when you come back"
         }
         return runCatching {
             ApkUpdater.install(context, apk)

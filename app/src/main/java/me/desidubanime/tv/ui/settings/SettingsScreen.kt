@@ -23,7 +23,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.tv.material3.Button
@@ -168,7 +167,7 @@ fun SettingsScreen(onBack: () -> Unit) {
         // launch notice uses.
         Text("About & updates", style = MaterialTheme.typography.titleMedium)
         Text(
-            "Manime v$version  ·  updates from github.com/${UpdateApi.REPO}",
+            "DubAnime v$version  ·  updates from github.com/${UpdateApi.REPO}",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(vertical = 8.dp),
@@ -296,12 +295,6 @@ fun SettingsScreen(onBack: () -> Unit) {
 
         DiagnosticLog()
         Spacer(Modifier.height(16.dp))
-        Text(
-            text = stringResource(me.desidubanime.tv.R.string.made_by),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(top = 8.dp),
-        )
     }
 }
 

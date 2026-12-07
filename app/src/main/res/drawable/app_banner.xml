@@ -3,9 +3,12 @@
     android:height="180dp"
     android:viewportWidth="320"
     android:viewportHeight="180">
-    <path android:fillColor="#1A1A1A" android:pathData="M0,0h320v180h-320z" />
-    <path android:fillColor="#2A2A2A" android:pathData="M20,20h280v140h-280z" android:strokeColor="#3A3A3A" android:strokeWidth="2" />
-    <path android:fillColor="#D4A373" android:pathData="M100,60 L200,90 L100,120 Z" />
-    <path android:fillColor="#D4A373" android:pathData="M220,80 L280,80 L280,100 L220,100 Z" />
-    <path android:fillColor="#A0A0A0" android:pathData="M220,110 L260,110 L260,122 L220,122 Z" />
+    <path android:fillColor="#06060B" android:pathData="M0,0h320v180h-320z" />
+    <path android:fillColor="#0E0E16" android:pathData="M20,20h280v140h-280z" android:strokeColor="#2A2A3A" android:strokeWidth="2" />
+    <!-- Same mark as the launcher icon: violet lens, magenta play. -->
+    <path android:fillColor="#00000000" android:pathData="M64,90 A30,30 0 1,1 124,90 A30,30 0 1,1 64,90 Z" android:strokeColor="#7C5CFF" android:strokeWidth="6" />
+    <path android:fillColor="#FF2D6F" android:pathData="M85,73 L115,90 L85,107 Z" />
+    <!-- Brand bars, violet over magenta. -->
+    <path android:fillColor="#7C5CFF" android:pathData="M180,70 L300,70 L300,85 L180,85 Z" />
+    <path android:fillColor="#FF2D6F" android:pathData="M180,94 L258,94 L258,109 L180,109 Z" />
 </vector>

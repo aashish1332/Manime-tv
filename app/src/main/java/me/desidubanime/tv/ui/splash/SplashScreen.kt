@@ -47,17 +47,11 @@ fun SplashScreen(navController: NavController) {
                 modifier = Modifier.size(120.dp)
             )
             Text(
-                text = "Manime",
+                text = "DubAnime",
                 fontSize = 40.sp,
                 fontWeight = FontWeight.Bold,
                 color = Color.White,
                 modifier = Modifier.padding(top = 16.dp)
-            )
-            Text(
-                text = "made/built by Manu",
-                fontSize = 14.sp,
-                color = Color.Gray,
-                modifier = Modifier.padding(top = 120.dp)
             )
         }
     }

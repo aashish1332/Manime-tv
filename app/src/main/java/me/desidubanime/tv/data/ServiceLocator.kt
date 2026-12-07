@@ -2,6 +2,7 @@ package me.desidubanime.tv.data
 
 import me.desidubanime.tv.App
 import me.desidubanime.tv.data.cache.EpisodeProbeStore
+import me.desidubanime.tv.data.cache.EpisodeStampStore
 import me.desidubanime.tv.data.cache.FeedCacheStore
 import me.desidubanime.tv.data.cache.SeenStore
 import me.desidubanime.tv.data.history.WatchHistoryStore
@@ -25,8 +26,11 @@ object ServiceLocator {
             settings = settings,
             feedStore = FeedCacheStore(App.instance),
             probeStore = EpisodeProbeStore(App.instance),
+            stampStore = episodeStamps,
         )
     }
+    /** Newest episode stamp per anime — keeps the New Episodes row stable. */
+    val episodeStamps: EpisodeStampStore by lazy { EpisodeStampStore(App.instance) }
     val watchHistory: WatchHistoryStore by lazy { WatchHistoryStore(App.instance) }
     val seenStore: SeenStore by lazy { SeenStore(App.instance) }
 }

@@ -55,7 +55,7 @@ object ApkUpdater {
         // only thing an interrupted run can leave behind.
         dir.listFiles()?.forEach { runCatching { it.delete() } }
 
-        val safeName = fileName.ifBlank { "manime-update.apk" }
+        val safeName = fileName.ifBlank { "dubanime-update.apk" }
             .replace(Regex("[^A-Za-z0-9._-]"), "_")
             .let { if (it.endsWith(".apk", true)) it else "$it.apk" }
         val part = File(dir, "$safeName.part")

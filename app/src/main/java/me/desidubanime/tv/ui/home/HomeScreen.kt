@@ -350,21 +350,13 @@ private fun Sidebar(
                 )
                 Spacer(Modifier.width(9.dp))
                 Text(
-                    "MANIME",
+                    "DUBANIME",
                     style = MaterialTheme.typography.titleMedium,
                     color = OnBg,
                     fontWeight = FontWeight.ExtraBold,
-                    letterSpacing = 3.sp,
+                    letterSpacing = 2.sp,
                 )
             }
-            Spacer(Modifier.height(3.dp))
-            Text(
-                "made/built by Manu",
-                style = MaterialTheme.typography.labelSmall,
-                color = Muted,
-                letterSpacing = 0.5.sp,
-                modifier = Modifier.padding(start = 18.dp),
-            )
         } }
         item(key = "home") {
             SidebarItem("Home", selectedPage == 0 && contentMode != "TW", icon = Icons.Default.Home, onClick = onSelectHome)

@@ -83,7 +83,7 @@ fun UpdatePrompt() {
                 color = MaterialTheme.colorScheme.primary,
             )
             Text(
-                "${offer.versionLabel}  ·  ${offer.name.ifBlank { "Manime" }}",
+                "${offer.versionLabel}  ·  ${offer.name.ifBlank { "DubAnime" }}",
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
