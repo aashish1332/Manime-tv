@@ -50,6 +50,22 @@ data class HomeFeed(
     val all: List<Anime>,
 )
 
+/**
+ * One search answer, SPLIT BY SOURCE.
+ *
+ * The sites are searched together but listed separately, so the viewer can see
+ * which one has the title. A show that exists on both appears in both lists —
+ * both entries are the same fused card, so either one opens with both sources'
+ * servers.
+ */
+data class SearchResults(
+    val adh: List<Anime> = emptyList(),
+    val tw: List<Anime> = emptyList(),
+) {
+    val total: Int get() = adh.size + tw.size
+    val isEmpty: Boolean get() = adh.isEmpty() && tw.isEmpty()
+}
+
 data class Episode(
     val id: Int,
     val number: String,          // "Episode 1"

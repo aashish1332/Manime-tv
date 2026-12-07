@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.background
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.text.KeyboardActions
@@ -169,15 +170,16 @@ fun SearchScreen(
                             style = MaterialTheme.typography.titleMedium,
                         )
                         Text(
-                            "AnimeDubHindi and ToonWorld4All are searched " +
-                                "together, so a title missing on one site still shows up.",
+                            "AnimeDubHindi and ToonWorld4All are searched together, " +
+                                "and the results are grouped by site so you can see " +
+                                "which one has the title.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(top = 6.dp),
                         )
                     }
 
-                    s.data.isEmpty() -> Column(Modifier.padding(top = 8.dp)) {
+                    s.data.isEmpty -> Column(Modifier.padding(top = 8.dp)) {
                         Text(
                             "No results for \"$query\"",
                             style = MaterialTheme.typography.titleMedium,
@@ -194,11 +196,18 @@ fun SearchScreen(
 
                     else -> {
                         Text(
-                            if (s.data.size == 1) "1 result" else "${s.data.size} results",
+                            if (s.data.total == 1) "1 result" else "${s.data.total} results",
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.padding(bottom = 8.dp),
                         )
+                        // SEARCH RESULTS ARE GROUPED BY SITE. One merged list
+                        // hid which source actually had the title; the groups
+                        // make that visible. A show on both sites appears in
+                        // both groups — either card opens with both sources'
+                        // servers. Keys are prefixed per group so the same id
+                        // may appear twice in one grid.
+                        //
                         // Adaptive, so a 720p TV shows fewer, bigger posters and
                         // a 1080p set fits more — instead of a fixed six columns
                         // that overflows the smaller UI resolution.
@@ -208,14 +217,58 @@ fun SearchScreen(
                             verticalArrangement = Arrangement.spacedBy(14.dp),
                             modifier = Modifier.fillMaxSize(),
                         ) {
-                            items(s.data, key = { it.id }, contentType = { "anime-card" }) { anime ->
-                                AnimeCard(anime = anime, onClick = { onOpenAnime(anime) })
+                            if (s.data.adh.isNotEmpty()) {
+                                item(key = "hdr-adh", span = { GridItemSpan(maxLineSpan) }) {
+                                    SourceHeader("AnimeDubHindi", s.data.adh.size)
+                                }
+                                items(
+                                    s.data.adh,
+                                    key = { "adh-${it.id}" },
+                                    contentType = { "anime-card" },
+                                ) { anime ->
+                                    AnimeCard(anime = anime, onClick = { onOpenAnime(anime) })
+                                }
+                            }
+                            if (s.data.tw.isNotEmpty()) {
+                                item(key = "hdr-tw", span = { GridItemSpan(maxLineSpan) }) {
+                                    SourceHeader("ToonWorld4All", s.data.tw.size)
+                                }
+                                items(
+                                    s.data.tw,
+                                    key = { "tw-${it.id}" },
+                                    contentType = { "anime-card" },
+                                ) { anime ->
+                                    AnimeCard(anime = anime, onClick = { onOpenAnime(anime) })
+                                }
                             }
                         }
                     }
                 }
             }
         }
+    }
+}
+
+/** Heading above one site's search results. */
+@Composable
+private fun SourceHeader(title: String, count: Int) {
+    Row(
+        Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            title.uppercase(),
+            style = MaterialTheme.typography.labelSmall,
+            color = me.desidubanime.tv.ui.theme.Muted,
+            letterSpacing = 1.6.sp,
+            fontWeight = FontWeight.Bold,
+        )
+        Text(
+            count.toString(),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.primary,
+        )
     }
 }
 

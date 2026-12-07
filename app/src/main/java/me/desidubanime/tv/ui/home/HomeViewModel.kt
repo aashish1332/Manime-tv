@@ -54,52 +54,65 @@ class HomeViewModel : ViewModel() {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     /**
-     * Catalog page browsing (left sidebar): 0 = the cached Home feed; N>0 =
-     * realtime page N of All Anime (never cached, loaded on demand).
+     * Sidebar browsing: 0 = the cached Home feed; N>0 = page N of
+     * [pageSource]'s library (never cached, loaded on demand).
      */
     private val _selectedPage = MutableStateFlow(0)
     val selectedPage: StateFlow<Int> = _selectedPage.asStateFlow()
 
-    // Content mode: HOME (default) or TW (show only TW anime)
-    private val _contentMode = MutableStateFlow("HOME")
-    val contentMode: StateFlow<String> = _contentMode.asStateFlow()
+    /**
+     * WHICH LIBRARY the numbered pages belong to: "ADH" or "TW".
+     *
+     * The two sites are browsed separately — each has its own Page 1..N under
+     * its own sidebar header — because they upload on their own schedules and a
+     * merged catalogue hid that. Opening a card still shows both sources'
+     * servers when the anime exists on both.
+     */
+    private val _pageSource = MutableStateFlow("ADH")
+    val pageSource: StateFlow<String> = _pageSource.asStateFlow()
 
-    fun setContentMode(mode: String) {
-        _contentMode.value = mode
-        if (mode == "TW") {
-            // Load TW-only list when switching to TW mode
-            viewModelScope.launch {
-                _pageAnime.value = UiState.Loading
-                val list = runCatching { repo.twOnlyAnime() }.getOrDefault(emptyList())
-                _pageAnime.value = if (list.isEmpty()) {
-                    UiState.Error("TW4A list is empty — no catalog retrieved from the site.")
-                } else {
-                    UiState.Success(list)
-                }
-            }
-        }
-    }
-
-    /** Sidebar page count — live from the API, grows as anime are added. */
-    private val _totalPages = MutableStateFlow(20)
-    val totalPages: StateFlow<Int> = _totalPages.asStateFlow()
+    /** Page counts per library, fetched lazily on the first press. */
+    private val _adhPages = MutableStateFlow(PAGE_COUNT_GUESS)
+    val adhPages: StateFlow<Int> = _adhPages.asStateFlow()
+    private val _twPages = MutableStateFlow(PAGE_COUNT_GUESS)
+    val twPages: StateFlow<Int> = _twPages.asStateFlow()
+    private var adhCountKnown = false
+    private var twCountKnown = false
 
     private val _pageAnime = MutableStateFlow<UiState<List<me.desidubanime.tv.data.model.Anime>>>(UiState.Loading)
     val pageAnime: StateFlow<UiState<List<me.desidubanime.tv.data.model.Anime>>> = _pageAnime.asStateFlow()
 
     private var pageJob: kotlinx.coroutines.Job? = null
 
-    fun selectPage(page: Int) {
+    /**
+     * Open page [page] (1+) of the [source] library; 0 goes back to Home.
+     */
+    fun selectPage(source: String, page: Int) {
+        if (page <= 0) {
+            _selectedPage.value = 0
+            return
+        }
+        val tw = source == "TW"
+        _pageSource.value = source
         _selectedPage.value = page
-        if (page <= 0) return
         _pageAnime.value = UiState.Loading
         pageJob?.cancel()
         pageJob = viewModelScope.launch {
-            // Fetch actual page count on first sidebar navigation (not at app start)
-            if (_totalPages.value == 20) {
-                runCatching { repo.totalAnimePages() }.onSuccess { _totalPages.value = it }
+            // The real page count needs the catalogue, which is a fetch of its
+            // own — do it once per source, never at app start.
+            if (if (tw) !twCountKnown else !adhCountKnown) {
+                runCatching { repo.libraryPages(tw = tw) }.onSuccess { n ->
+                    if (tw) {
+                        _twPages.value = n
+                        twCountKnown = true
+                    } else {
+                        _adhPages.value = n
+                        adhCountKnown = true
+                    }
+                }
             }
-            val list = runCatching { repo.animePage(page) }.getOrDefault(emptyList())
+            val list = runCatching { repo.libraryPage(tw = tw, page = page) }
+                .getOrDefault(emptyList())
             _pageAnime.value = if (list.isEmpty()) {
                 UiState.Error("No anime found on that page.")
             } else {
@@ -117,10 +130,9 @@ class HomeViewModel : ViewModel() {
 
     init {
         load()
-        // Don't fetch totalAnimePages() at app start — it triggers
-        // mergedCatalog() which fetches the full ADH + DDA catalogs (18
-        // requests). The default estimate of 20 pages is fine; the actual
-        // count is fetched lazily on first sidebar navigation in selectPage().
+        // Don't fetch the page counts at app start — that triggers
+        // mergedCatalog() and its catalogue requests. The default estimate is
+        // fine; the real count is fetched lazily on the first page press.
     }
 
     /**
@@ -251,5 +263,8 @@ class HomeViewModel : ViewModel() {
     private companion object {
         /** Floor on how long the refresh spinner stays visible (cache hits are instant). */
         const val MIN_SPIN_MS = 200L
+
+        /** Shown until a library's real page count has been fetched once. */
+        const val PAGE_COUNT_GUESS = 20
     }
 }

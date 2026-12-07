@@ -42,6 +42,15 @@ class App : Application(), ImageLoaderFactory {
             val dropped = runCatching {
                 me.desidubanime.tv.data.ServiceLocator.watchHistory.dropRetired()
             }.getOrDefault(0)
+            // 1.3.6 shipped an episode-stamp record for the old ordering rule;
+            // ordering is ADH-only now, so nothing reads it. Delete it instead
+            // of leaving a stale file in the app's storage.
+            runCatching {
+                java.io.File(filesDir, "episode_stamps.v2.json")
+                    .takeIf { it.exists() }?.delete()
+                java.io.File(filesDir, "episode_stamps.json")
+                    .takeIf { it.exists() }?.delete()
+            }
             if (dropped > 0) {
                 me.desidubanime.tv.data.DebugLog.log(
                     "history",

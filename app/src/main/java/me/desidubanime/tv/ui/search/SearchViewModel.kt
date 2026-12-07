@@ -9,7 +9,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import me.desidubanime.tv.data.ServiceLocator
-import me.desidubanime.tv.data.model.Anime
+import me.desidubanime.tv.data.model.SearchResults
 import me.desidubanime.tv.ui.common.UiState
 
 class SearchViewModel : ViewModel() {
@@ -18,8 +18,8 @@ class SearchViewModel : ViewModel() {
     private val _query = MutableStateFlow("")
     val query: StateFlow<String> = _query.asStateFlow()
 
-    private val _state = MutableStateFlow<UiState<List<Anime>>>(UiState.Success(emptyList()))
-    val state: StateFlow<UiState<List<Anime>>> = _state.asStateFlow()
+    private val _state = MutableStateFlow<UiState<SearchResults>>(UiState.Success(SearchResults()))
+    val state: StateFlow<UiState<SearchResults>> = _state.asStateFlow()
 
     private var job: Job? = null
 
@@ -32,7 +32,7 @@ class SearchViewModel : ViewModel() {
         _query.value = q
         job?.cancel()
         if (q.isBlank()) {
-            _state.value = UiState.Success(emptyList())
+            _state.value = UiState.Success(SearchResults())
             return
         }
         job = viewModelScope.launch {
@@ -46,7 +46,7 @@ class SearchViewModel : ViewModel() {
         val q = _query.value
         job?.cancel()
         if (q.isBlank()) {
-            _state.value = UiState.Success(emptyList())
+            _state.value = UiState.Success(SearchResults())
             return
         }
         job = viewModelScope.launch { runSearch(q) }
@@ -54,7 +54,7 @@ class SearchViewModel : ViewModel() {
 
     private suspend fun runSearch(q: String) {
         _state.value = UiState.Loading
-        runCatching { repo.search(q) }
+        runCatching { repo.searchSplit(q) }
             // Ignore a result that arrived after the query moved on: with the
             // key grid a slower earlier search could otherwise overwrite the
             // newer one's results.

@@ -496,6 +496,12 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             // connection (verified live 2026-11-25), so a row for them could
             // only ever spend the viewer's time and fail.
             .filterNot { me.desidubanime.tv.scrape.FileHostResolver.isRetired(it.hoster) }
+            // HUBCOOL ONLY, EVERY QUALITY. GDFlix / FilePress / FileBee /
+            // FileMoon / StreamWish / DoodStream / DriveLeech / DriveBot either
+            // blackhole the connection or hand off to ad-heavy pages, so their
+            // rows only ever cost the viewer time. Each quality HubCloud lists
+            // (480p / 720p / 1080p) stays its own row, never collapsed.
+            .filter { it.hoster.equals("HubCloud", ignoreCase = true) }
             .map { link ->
             PlayOption(
                 label = "${link.source.label} - ${link.hoster} - ${link.quality}",

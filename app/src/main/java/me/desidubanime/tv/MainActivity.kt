@@ -202,7 +202,6 @@ private fun AppNav() {
                 onOpenAnime = { nav.navigate(Routes.detail(it.id)) },
                 onOpenSearch = { nav.navigate(Routes.SEARCH) },
                 onOpenSettings = { nav.navigate(Routes.SETTINGS) },
-                onOpenTwAnime = { nav.navigate(Routes.TW_ANIME) },
                 onResumeWatch = { entry ->
                     // Rebuild the playlist for this anime, then jump straight into
                     // the saved episode at the saved position.

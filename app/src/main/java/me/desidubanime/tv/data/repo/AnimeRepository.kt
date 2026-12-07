@@ -4,7 +4,6 @@ import me.desidubanime.tv.data.DebugLog
 import me.desidubanime.tv.data.api.InteractionGate
 import me.desidubanime.tv.data.api.Network
 import me.desidubanime.tv.data.cache.EpisodeProbeStore
-import me.desidubanime.tv.data.cache.EpisodeStampStore
 import me.desidubanime.tv.data.cache.FeedCacheStore
 import me.desidubanime.tv.data.cache.ProbeEntry
 import me.desidubanime.tv.data.cache.FeedCursor
@@ -16,6 +15,7 @@ import me.desidubanime.tv.data.model.HomeFeed
 import me.desidubanime.tv.data.model.HubEpisode
 import me.desidubanime.tv.data.model.HubLink
 import me.desidubanime.tv.data.model.LinkSource
+import me.desidubanime.tv.data.model.SearchResults
 import me.desidubanime.tv.data.model.TwEpisode
 import me.desidubanime.tv.data.model.TwEpisodePage
 import me.desidubanime.tv.data.model.TwInfo
@@ -41,8 +41,6 @@ class AnimeRepository(
     private val settings: AppSettings,
     private val feedStore: FeedCacheStore? = null,
     private val probeStore: EpisodeProbeStore? = null,
-    /** Newest episode stamp ever seen per anime — see [EpisodeStampStore]. */
-    private val stampStore: EpisodeStampStore? = null,
 ) {
     private val adh = AdhScraper(settings)
     private val tw = ToonWorldScraper(settings)
@@ -656,8 +654,9 @@ class AnimeRepository(
                 collapseDuplicates(
                     mergeTw(mergedAdh, twDeferred.await())
                         .sortedWith(
-                            compareByDescending<Anime> { maxOf(it.updatedAt, it.publishedAt) }
-                                .thenBy { it.id },
+                            compareByDescending<Anime> {
+                                maxOf(recencyStamp(it), releaseStamp(it))
+                            }.thenBy { it.id },
                         ),
                 ),
             )
@@ -669,15 +668,38 @@ class AnimeRepository(
         }
     }
 
-    /** Sidebar page count — merged catalog, [PAGE_SIZE] cards per page. */
-    suspend fun totalAnimePages(): Int {
-        val n = mergedCatalog().size
-        return ((n + PAGE_SIZE - 1) / PAGE_SIZE).coerceAtLeast(1)
-    }
+    /**
+     * THE ANIMEDUBHINDI LIBRARY — every card ADH carries, newest ADH update
+     * first. Browsing is per source now (the two sites upload on their own
+     * schedules), but a card that also exists on ToonWorld4All keeps BOTH
+     * source links, so opening it from here still lists both sites' servers.
+     */
+    private suspend fun adhLibrary(): List<Anime> = mergedCatalog()
+        .filter { it.adhPostId != null }
+        .sortedWith(compareByDescending<Anime> { recencyStamp(it) }.thenBy { it.id })
 
-    /** Page N (1+) of the merged catalog, newest-updated first. */
-    suspend fun animePage(page: Int): List<Anime> =
-        mergedCatalog().drop((page - 1) * PAGE_SIZE).take(PAGE_SIZE)
+    /** The ToonWorld4All library, newest T4A upload first. */
+    private suspend fun twLibrary(): List<Anime> = mergedCatalog()
+        .filter { it.twPostId != null }
+        .sortedWith(compareByDescending<Anime> { twStamp(it) }.thenBy { it.id })
+
+    /** Sidebar page count for one source's library ([tw] picks ToonWorld4All). */
+    suspend fun libraryPages(tw: Boolean): Int =
+        pagesOf(if (tw) twLibrary() else adhLibrary())
+
+    /** Page N (1+) of one source's library. */
+    suspend fun libraryPage(tw: Boolean, page: Int): List<Anime> =
+        pageOf(if (tw) twLibrary() else adhLibrary(), page)
+
+    private fun pagesOf(list: List<Anime>): Int =
+        ((list.size + PAGE_SIZE - 1) / PAGE_SIZE).coerceAtLeast(1)
+
+    private fun pageOf(list: List<Anime>, page: Int): List<Anime> =
+        list.drop((page - 1) * PAGE_SIZE).take(PAGE_SIZE)
+
+    /** T4A's own newest-update stamp — the order T4A's library uses. */
+    private fun twStamp(a: Anime): String =
+        a.twPostId?.let { twByAnimeId[a.id]?.modified }.orEmpty().ifBlank { a.updatedAt }
 
     /**
      * Home sections, merged across both live sites — ADH is the primary
@@ -859,57 +881,18 @@ class AnimeRepository(
             // twice and held no episode.
             all = pruneEmpty(all)
 
-            // Recency across both sites: DDA's episode feed / modified stamp vs
-            // ADH's post modified stamp (bumped when new episode links go up).
-            // Stamped onto each anime — the home screen compares it against the
-            // per-anime "seen" stamp for NEW EPISODE badges.
-            /**
-             * ORDERING COMES FROM ANIMEDUBHINDI ALONE for every card it carries.
-             *
-             * ToonWorld4All republishes a series some time AFTER ADH, so its
-             * `modified` stamp says when T4A got round to uploading, not when
-             * the episode landed. Folding it into the sort moved the same
-             * episode around depending on which sites a card happened to match,
-             * and a T4A upload of an old show looked like a new episode. T4A
-             * stamps are used only for cards ADH does not carry at all — for
-             * those it is the only source there is.
-             */
-            fun recency(a: Anime): String {
-                val adhMod = a.adhPostId?.let { adhByAnimeId[a.id]?.modified }.orEmpty()
-                if (adhMod.isNotBlank()) return adhMod
-                val twMod = a.twPostId?.let { twByAnimeId[a.id]?.modified }.orEmpty()
-                return maxOf(a.updatedAt, twMod)
-            }
-            // A release is "NEW" from when it first appeared on ANY site —
-            // the EARLIER of the dates. (max() was wrong: ADH re-creating/
-            // editing a post bumped an old show to the top of New Releases,
-            // clashing with New Episodes.)
-            fun released(a: Anime): String {
-                // Same rule as [recency]: ADH's own post date is the release
-                // date for anything ADH carries; T4A's later (or re-published)
-                // date must not age a card up or down.
-                val adhDate = a.adhPostId?.let { adhByAnimeId[a.id]?.date }.orEmpty()
-                if (adhDate.isNotBlank()) return adhDate
-                val twDate = a.twPostId?.let { twByAnimeId[a.id]?.date }.orEmpty()
-                val dates = listOf(a.publishedAt, twDate).filter { it.isNotBlank() }
-                return dates.minOrNull() ?: a.publishedAt
-            }
-            // THE ROW'S ORDER MUST NOT DEPEND ON WHICH MERGE PRODUCED THE FEED.
-            // `recency` reads the per-source match maps, and those are
-            // PROGRESSIVE: empty after every process death, filled by the
-            // latest-100 window first and by the full catalogs seconds later.
-            // A card was therefore stamped from one site at launch and from two
-            // a moment after, so "New Episodes" reshuffled on every reopen even
-            // though nothing new had been published. The store keeps the newest
-            // stamp ever seen per anime and only ever raises it, so a card's
-            // place is stable until an episode genuinely lands.
-            val stampsNow = withContext(mergeLane) { all.associate { it.id to recency(it) } }
-            val stamps = runCatching { stampStore?.update(stampsNow) }.getOrNull() ?: stampsNow
+            // Recency from AnimeDubHindi's own post stamp (bumped when new
+            // episode links go up); the home screen compares it against the
+            // per-anime "seen" stamp for NEW EPISODE badges. It is a pure
+            // function of the ADH post (see [recencyStamp]), so the window
+            // merge and the full-catalog merge stamp the same card identically
+            // — no record on disk is needed to keep the order stable.
             all = withContext(mergeLane) {
-                all.map {
-                    it.copy(latestEpisodeAt = stamps[it.id].orEmpty(), publishedAt = released(it))
-                }
+                all.map { it.copy(latestEpisodeAt = recencyStamp(it), publishedAt = releaseStamp(it)) }
             }
+            // "All Anime" uses the same ADH-only recency, so a late
+            // ToonWorld4All upload cannot move the grid either.
+            all = withContext(mergeLane) { all.sortedWith(ALL_ORDER) }
             val newEpisodes = all.sortedWith(NEW_EPISODES_ORDER).take(NEW_EPISODES_COUNT)
             val newReleases = all.sortedWith(NEW_RELEASES_ORDER).take(NEW_RELEASES_COUNT)
 
@@ -1307,6 +1290,21 @@ class AnimeRepository(
             if (ranked.isNotEmpty()) searchCache[qNorm] = Cached(System.currentTimeMillis(), ranked)
             ranked
         }
+    }
+
+    /**
+     * Search, SPLIT BY SOURCE so the UI can list the two sites separately.
+     *
+     * Costs nothing extra: [search] already merges and ranks (and caches), and
+     * this only partitions that answer on the source links every fused card
+     * carries. A title on both sites therefore appears in both groups.
+     */
+    suspend fun searchSplit(query: String): SearchResults {
+        val ranked = search(query)
+        return SearchResults(
+            adh = ranked.filter { it.adhPostId != null },
+            tw = ranked.filter { it.twPostId != null },
+        )
     }
 
     /**
@@ -1754,6 +1752,35 @@ class AnimeRepository(
             .replace(Regex("\\s+"), " ")
             .trim()
 
+    /**
+     * ORDERING COMES FROM ANIMEDUBHINDI ALONE for every card it carries.
+     *
+     * ToonWorld4All republishes a series some time AFTER ADH, so its `modified`
+     * stamp says when T4A got round to uploading, not when the episode landed.
+     * Folding it into the sort moved the same episode around depending on which
+     * sites a card happened to match, and a T4A upload of an old show looked
+     * like a new episode. T4A stamps order only the cards ADH does not carry at
+     * all — for those it is the only source there is.
+     */
+    private fun recencyStamp(a: Anime): String {
+        val adhMod = a.adhPostId?.let { adhByAnimeId[a.id]?.modified }.orEmpty()
+        if (adhMod.isNotBlank()) return adhMod
+        val twMod = a.twPostId?.let { twByAnimeId[a.id]?.modified }.orEmpty()
+        return maxOf(a.updatedAt, twMod)
+    }
+
+    /**
+     * Release date — same rule: ADH's own post date when ADH has this anime,
+     * otherwise T4A's. A T4A re-publish must not age a card up or down.
+     */
+    private fun releaseStamp(a: Anime): String {
+        val adhDate = a.adhPostId?.let { adhByAnimeId[a.id]?.date }.orEmpty()
+        if (adhDate.isNotBlank()) return adhDate
+        val twDate = a.twPostId?.let { twByAnimeId[a.id]?.date }.orEmpty()
+        val dates = listOf(a.publishedAt, twDate).filter { it.isNotBlank() }
+        return dates.minOrNull() ?: a.publishedAt
+    }
+
     private companion object {
         /**
          * Newest episode first — and a TOTAL order. With one key, equal stamps
@@ -1765,6 +1792,14 @@ class AnimeRepository(
             compareByDescending<Anime> { it.latestEpisodeAt }
                 .thenByDescending { it.publishedAt }
                 .thenByDescending { it.updatedAt }
+                .thenBy { it.id }
+
+        /**
+         * "All Anime" — the ADH-only recency in the shape this grid always had
+         * (most recently updated OR newly released), with a total order.
+         */
+        private val ALL_ORDER: Comparator<Anime> =
+            compareByDescending<Anime> { maxOf(it.latestEpisodeAt, it.publishedAt) }
                 .thenBy { it.id }
 
         /** Newest release first, same total-order rule. */

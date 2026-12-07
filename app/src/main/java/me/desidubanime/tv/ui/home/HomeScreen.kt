@@ -68,7 +68,6 @@ fun HomeScreen(
     onOpenSearch: () -> Unit,
     onOpenSettings: () -> Unit,
     onResumeWatch: (WatchEntry) -> Unit,
-    onOpenTwAnime: () -> Unit = {},
     vm: HomeViewModel = viewModel(),
 ) {
     // TIMING, readable on the TV itself (Settings → Server log): how long Home
@@ -89,7 +88,9 @@ fun HomeScreen(
     val state by vm.state.collectAsStateWithLifecycle()
     val continueWatching by vm.continueWatching.collectAsStateWithLifecycle()
     val selectedPage by vm.selectedPage.collectAsStateWithLifecycle()
-    val totalPages by vm.totalPages.collectAsStateWithLifecycle()
+    val pageSource by vm.pageSource.collectAsStateWithLifecycle()
+    val adhPages by vm.adhPages.collectAsStateWithLifecycle()
+    val twPages by vm.twPages.collectAsStateWithLifecycle()
     val pageAnime by vm.pageAnime.collectAsStateWithLifecycle()
     // feedLoading is deliberately NOT collected here: it flips on every load,
     // and collecting it at screen level recomposed the entire grid and sidebar
@@ -112,60 +113,47 @@ fun HomeScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    // Content mode: HOME or TW
-    val contentMode by vm.contentMode.collectAsStateWithLifecycle()
-
     Row(Modifier.fillMaxSize()) {
         // Left sidebar owns ALL navigation now: Home, Refresh, Search, Settings,
         // then the numbered catalog pages underneath. The old top action row is
         // gone, which also gives the grid its full height back.
         Sidebar(
             selectedPage = selectedPage,
-            totalPages = totalPages,
+            pageSource = pageSource,
+            adhPages = adhPages,
+            twPages = twPages,
             loadingFlow = vm.feedLoading,
-            contentMode = contentMode,
-            onSelect = { vm.selectPage(it); vm.cancelRefresh() },
-            onSelectHome = { vm.setContentMode("HOME"); vm.selectPage(0); vm.cancelRefresh() },
+            onSelect = { source, page -> vm.selectPage(source, page); vm.cancelRefresh() },
+            onSelectHome = { vm.selectPage("ADH", 0); vm.cancelRefresh() },
             onRefresh = vm::refreshNow,
             onOpenSearch = { vm.cancelRefresh(); onOpenSearch() },
             onOpenSettings = { vm.cancelRefresh(); onOpenSettings() },
-            onOpenTwAnime = { vm.cancelRefresh(); vm.setContentMode("TW") },
         )
         Column(Modifier.fillMaxSize().padding(start = 16.dp, top = 24.dp, end = 32.dp)) {
-            when (contentMode) {
-                "TW" -> {
-                    when (val s = pageAnime) {
-                        is UiState.Loading -> LoadingScreen()
-                        is UiState.Error -> ErrorScreen(s.message, onRetry = { vm.setContentMode("TW") })
-                        is UiState.Success -> PageGrid(
-                            anime = s.data,
-                            onOpenAnime = { vm.cancelRefresh(); onOpenAnime(it) },
-                        )
-                    }
+            if (selectedPage == 0) {
+                when (val s = state) {
+                    is UiState.Loading -> LoadingScreen()
+                    is UiState.Error -> ErrorScreen(s.message, onRetry = vm::load)
+                    is UiState.Success -> HomeSections(
+                        feed = s.data,
+                        continueWatching = continueWatching,
+                        onOpenAnime = { vm.cancelRefresh(); onOpenAnime(it) },
+                        onResumeWatch = { vm.cancelAndScheduleRefresh(); onResumeWatch(it) },
+                        onHoldWatch = { deleteCandidate = it },
+                    )
                 }
-                else -> {
-                    if (selectedPage == 0) {
-                        when (val s = state) {
-                            is UiState.Loading -> LoadingScreen()
-                            is UiState.Error -> ErrorScreen(s.message, onRetry = vm::load)
-                            is UiState.Success -> HomeSections(
-                                feed = s.data,
-                                continueWatching = continueWatching,
-                                onOpenAnime = { vm.cancelRefresh(); onOpenAnime(it) },
-                                onResumeWatch = { vm.cancelAndScheduleRefresh(); onResumeWatch(it) },
-                                onHoldWatch = { deleteCandidate = it },
-                            )
-                        }
-                    } else {
-                        when (val s = pageAnime) {
-                            is UiState.Loading -> LoadingScreen()
-                            is UiState.Error -> ErrorScreen(s.message, onRetry = { vm.selectPage(selectedPage) })
-                            is UiState.Success -> PageGrid(
-                                anime = s.data,
-                                onOpenAnime = { vm.cancelRefresh(); onOpenAnime(it) },
-                            )
-                        }
-                    }
+            } else {
+                when (val s = pageAnime) {
+                    is UiState.Loading -> LoadingScreen()
+                    is UiState.Error -> ErrorScreen(
+                        s.message,
+                        onRetry = { vm.selectPage(pageSource, selectedPage) },
+                    )
+                    is UiState.Success -> PageGrid(
+                        title = if (pageSource == "TW") "T4A — ToonWorld4All" else "AnimeDubHindi",
+                        anime = s.data,
+                        onOpenAnime = { vm.cancelRefresh(); onOpenAnime(it) },
+                    )
                 }
             }
         }
@@ -315,15 +303,15 @@ LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
 @Composable
 private fun Sidebar(
     selectedPage: Int,
-    totalPages: Int,
+    pageSource: String,
+    adhPages: Int,
+    twPages: Int,
     loadingFlow: kotlinx.coroutines.flow.StateFlow<Boolean>,
-    contentMode: String,
-    onSelect: (Int) -> Unit,
+    onSelect: (source: String, page: Int) -> Unit,
     onSelectHome: () -> Unit,
     onRefresh: () -> Unit,
     onOpenSearch: () -> Unit,
     onOpenSettings: () -> Unit,
-    onOpenTwAnime: () -> Unit = {},
 ) {
     // Collected here, not in HomeScreen: only this rail depends on it, so a
     // refresh now repaints the rail instead of the whole poster grid.
@@ -359,7 +347,7 @@ private fun Sidebar(
             }
         } }
         item(key = "home") {
-            SidebarItem("Home", selectedPage == 0 && contentMode != "TW", icon = Icons.Default.Home, onClick = onSelectHome)
+            SidebarItem("Home", selectedPage == 0, icon = Icons.Default.Home, onClick = onSelectHome)
         }
         item(key = "refresh") {
             SidebarItem(
@@ -371,17 +359,24 @@ private fun Sidebar(
                 onClick = onRefresh,
             )
         }
-        item(key = "tw-header") {
-            Text(
-                "T4A LIBRARY",
-                style = MaterialTheme.typography.labelSmall,
-                color = Muted,
-                letterSpacing = 1.4.sp,
-                modifier = Modifier.padding(top = 14.dp, start = 10.dp),
-            )
+        // ONE PAGE LIST PER SITE. The libraries used to be merged into a
+        // single "Page N" run, which hid the fact that the two sites upload on
+        // completely different schedules. Each source now has its own numbered
+        // pages under its own header; a show on both still opens with both
+        // sources' servers.
+        sourceHeader("ANIMEDUBHINDI", "adh-header")
+        items(count = adhPages, key = { "adh-page-${it + 1}" }) { i ->
+            val p = i + 1
+            SidebarItem("Page $p", selected = pageSource == "ADH" && selectedPage == p) {
+                onSelect("ADH", p)
+            }
         }
-        item(key = "tw") {
-            SidebarItem("All TW4A Anime", selected = contentMode == "TW", onClick = onOpenTwAnime)
+        sourceHeader("T4A LIBRARY", "tw-header")
+        items(count = twPages, key = { "tw-page-${it + 1}" }) { i ->
+            val p = i + 1
+            SidebarItem("Page $p", selected = pageSource == "TW" && selectedPage == p) {
+                onSelect("TW", p)
+            }
         }
         item(key = "search") {
             SidebarItem("Search", false, icon = Icons.Default.Search, onClick = onOpenSearch)
@@ -389,21 +384,19 @@ private fun Sidebar(
         item(key = "settings") {
             SidebarItem("Settings", false, icon = Icons.Default.Settings, onClick = onOpenSettings)
         }
-        item(key = "browse-header") {
-            Text(
-                "BROWSE",
-                style = MaterialTheme.typography.labelSmall,
-                color = Muted,
-                letterSpacing = 1.4.sp,
-                modifier = Modifier.padding(top = 14.dp, start = 10.dp),
-            )
-        }
-        // DDA paginates 30/page; the count comes live from X-WP-TotalPages so
-        // the sidebar grows automatically as new anime are uploaded.
-        items(count = totalPages, key = { "page-${it + 1}" }) { i ->
-            val p = i + 1
-            SidebarItem("Page $p", selectedPage == p) { onSelect(p) }
-        }
+    }
+}
+
+/** Section label above one library's page list. */
+private fun androidx.compose.foundation.lazy.LazyListScope.sourceHeader(title: String, key: String) {
+    item(key = key) {
+        Text(
+            title,
+            style = MaterialTheme.typography.labelSmall,
+            color = Muted,
+            letterSpacing = 1.4.sp,
+            modifier = Modifier.padding(top = 14.dp, start = 10.dp),
+        )
     }
 }
 
@@ -468,16 +461,29 @@ private fun SidebarItem(
 private fun PageGrid(
     anime: List<Anime>,
     onOpenAnime: (Anime) -> Unit,
+    /** Which library these cards came from — printed above the grid. */
+    title: String = "",
 ) {
-    LazyVerticalGrid(
-        columns = GridCells.Fixed(6),
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-        contentPadding = PaddingValues(vertical = 24.dp),
-        modifier = Modifier.fillMaxSize(),
-    ) {
-        items(anime, key = { it.id }, contentType = { "anime-card" }) { a ->
-            AnimeCard(anime = a, onClick = { onOpenAnime(a) })
+    Column(Modifier.fillMaxSize()) {
+        if (title.isNotBlank()) {
+            Text(
+                title.uppercase(),
+                style = MaterialTheme.typography.labelSmall,
+                color = Muted,
+                letterSpacing = 1.6.sp,
+                fontWeight = FontWeight.Bold,
+            )
+        }
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(6),
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+            contentPadding = PaddingValues(vertical = 16.dp),
+            modifier = Modifier.fillMaxWidth().weight(1f),
+        ) {
+            items(anime, key = { it.id }, contentType = { "anime-card" }) { a ->
+                AnimeCard(anime = a, onClick = { onOpenAnime(a) })
+            }
         }
     }
 }
