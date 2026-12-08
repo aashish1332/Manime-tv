@@ -23,7 +23,6 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items as rowItems
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Refresh
@@ -50,6 +49,7 @@ import androidx.tv.material3.Text
 import me.desidubanime.tv.data.history.WatchEntry
 import me.desidubanime.tv.data.model.Anime
 import me.desidubanime.tv.data.model.HomeFeed
+import me.desidubanime.tv.data.model.HomeSource
 import me.desidubanime.tv.ui.common.AnimeCard
 import me.desidubanime.tv.ui.common.ErrorScreen
 import me.desidubanime.tv.ui.common.LoadingScreen
@@ -87,10 +87,9 @@ fun HomeScreen(
     val onNavigate = { vm.cancelRefresh() }
     val state by vm.state.collectAsStateWithLifecycle()
     val continueWatching by vm.continueWatching.collectAsStateWithLifecycle()
+    val homeSource by vm.homeSource.collectAsStateWithLifecycle()
+    val pageCount by vm.pageCount.collectAsStateWithLifecycle()
     val selectedPage by vm.selectedPage.collectAsStateWithLifecycle()
-    val pageSource by vm.pageSource.collectAsStateWithLifecycle()
-    val adhPages by vm.adhPages.collectAsStateWithLifecycle()
-    val twPages by vm.twPages.collectAsStateWithLifecycle()
     val pageAnime by vm.pageAnime.collectAsStateWithLifecycle()
     // feedLoading is deliberately NOT collected here: it flips on every load,
     // and collecting it at screen level recomposed the entire grid and sidebar
@@ -114,17 +113,17 @@ fun HomeScreen(
     }
 
     Row(Modifier.fillMaxSize()) {
-        // Left sidebar owns ALL navigation now: Home, Refresh, Search, Settings,
-        // then the numbered catalog pages underneath. The old top action row is
-        // gone, which also gives the grid its full height back.
+        // Left sidebar owns ALL navigation now: the two home pages (ADH and
+        // T4A), Refresh, Search, Settings, then the numbered pages of the home
+        // that is open. The old top action row is gone, which also gives the
+        // grid its full height back.
         Sidebar(
+            homeSource = homeSource,
             selectedPage = selectedPage,
-            pageSource = pageSource,
-            adhPages = adhPages,
-            twPages = twPages,
+            pageCount = pageCount,
             loadingFlow = vm.feedLoading,
-            onSelect = { source, page -> vm.selectPage(source, page); vm.cancelRefresh() },
-            onSelectHome = { vm.selectPage("ADH", 0); vm.cancelRefresh() },
+            onSelectHome = { source -> vm.selectHome(source); vm.cancelRefresh() },
+            onSelectPage = { page -> vm.selectPage(page); vm.cancelRefresh() },
             onRefresh = vm::refreshNow,
             onOpenSearch = { vm.cancelRefresh(); onOpenSearch() },
             onOpenSettings = { vm.cancelRefresh(); onOpenSettings() },
@@ -147,10 +146,10 @@ fun HomeScreen(
                     is UiState.Loading -> LoadingScreen()
                     is UiState.Error -> ErrorScreen(
                         s.message,
-                        onRetry = { vm.selectPage(pageSource, selectedPage) },
+                        onRetry = { vm.selectPage(selectedPage) },
                     )
                     is UiState.Success -> PageGrid(
-                        title = if (pageSource == "TW") "T4A — ToonWorld4All" else "AnimeDubHindi",
+                        title = sourceTitle(homeSource),
                         anime = s.data,
                         onOpenAnime = { vm.cancelRefresh(); onOpenAnime(it) },
                     )
@@ -296,19 +295,19 @@ LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
 }
 
 /**
- * Left navigation rail: app actions (Home / Refresh / Search / Settings) on top,
- * numbered catalog pages below. The refresh icon is replaced by a live spinner
- * whenever a feed load is in flight â€” cold start included.
+ * Left navigation rail: the two home pages (ADH / T4A), Refresh, then the
+ * numbered pages of the home that is open, then Search and Settings. The
+ * refresh icon is replaced by a live spinner whenever a feed load is in
+ * flight — cold start included.
  */
 @Composable
 private fun Sidebar(
+    homeSource: HomeSource,
     selectedPage: Int,
-    pageSource: String,
-    adhPages: Int,
-    twPages: Int,
+    pageCount: Int,
     loadingFlow: kotlinx.coroutines.flow.StateFlow<Boolean>,
-    onSelect: (source: String, page: Int) -> Unit,
-    onSelectHome: () -> Unit,
+    onSelectHome: (HomeSource) -> Unit,
+    onSelectPage: (Int) -> Unit,
     onRefresh: () -> Unit,
     onOpenSearch: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -346,8 +345,19 @@ private fun Sidebar(
                 )
             }
         } }
-        item(key = "home") {
-            SidebarItem("Home", selectedPage == 0, icon = Icons.Default.Home, onClick = onSelectHome)
+        // TWO HOME PAGES, ONE BUTTON EACH. There is no shared "Home" any more:
+        // the sites upload on their own schedules, so each page has its own
+        // Continue Watching / New Episodes / New Releases / All rows. ADH is
+        // the default and the only page that refreshes by itself.
+        item(key = "home-adh") {
+            SidebarItem("ADH", selected = homeSource == HomeSource.ADH && selectedPage == 0) {
+                onSelectHome(HomeSource.ADH)
+            }
+        }
+        item(key = "home-tw") {
+            SidebarItem("T4A", selected = homeSource == HomeSource.TW && selectedPage == 0) {
+                onSelectHome(HomeSource.TW)
+            }
         }
         item(key = "refresh") {
             SidebarItem(
@@ -359,23 +369,18 @@ private fun Sidebar(
                 onClick = onRefresh,
             )
         }
-        // ONE PAGE LIST PER SITE. The libraries used to be merged into a
-        // single "Page N" run, which hid the fact that the two sites upload on
-        // completely different schedules. Each source now has its own numbered
-        // pages under its own header; a show on both still opens with both
-        // sources' servers.
-        sourceHeader("ANIMEDUBHINDI", "adh-header")
-        items(count = adhPages, key = { "adh-page-${it + 1}" }) { i ->
+        // ONE PAGE LIST, FOR THE HOME THAT IS OPEN. The two sites upload on
+        // completely different schedules, so the numbered pages always belong
+        // to the selected home (ADH by default); a show on both still opens
+        // with both sources' servers.
+        sourceHeader(
+            if (homeSource == HomeSource.TW) "T4A LIBRARY" else "ADH LIBRARY",
+            "library-header",
+        )
+        items(count = pageCount, key = { "page-${it + 1}" }) { i ->
             val p = i + 1
-            SidebarItem("Page $p", selected = pageSource == "ADH" && selectedPage == p) {
-                onSelect("ADH", p)
-            }
-        }
-        sourceHeader("T4A LIBRARY", "tw-header")
-        items(count = twPages, key = { "tw-page-${it + 1}" }) { i ->
-            val p = i + 1
-            SidebarItem("Page $p", selected = pageSource == "TW" && selectedPage == p) {
-                onSelect("TW", p)
+            SidebarItem("Page $p", selected = selectedPage == p) {
+                onSelectPage(p)
             }
         }
         item(key = "search") {
@@ -387,7 +392,11 @@ private fun Sidebar(
     }
 }
 
-/** Section label above one library's page list. */
+/** Full name of the home that is open, for the page grid's masthead. */
+private fun sourceTitle(source: HomeSource): String =
+    if (source == HomeSource.TW) "T4A — ToonWorld4All" else "AnimeDubHindi"
+
+/** Section label above the page list of the open home. */
 private fun androidx.compose.foundation.lazy.LazyListScope.sourceHeader(title: String, key: String) {
     item(key = key) {
         Text(

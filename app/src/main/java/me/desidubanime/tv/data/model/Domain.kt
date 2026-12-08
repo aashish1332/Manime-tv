@@ -51,6 +51,12 @@ data class HomeFeed(
 )
 
 /**
+ * Which site's home page is open. The two sources have their own homes and
+ * their own browse pages; only the default ([ADH]) refreshes by itself.
+ */
+enum class HomeSource { ADH, TW }
+
+/**
  * One search answer, SPLIT BY SOURCE.
  *
  * The sites are searched together but listed separately, so the viewer can see

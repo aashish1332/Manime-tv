@@ -2,22 +2,47 @@ package me.desidubanime.tv.ui.home
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
 import me.desidubanime.tv.data.ServiceLocator
 import me.desidubanime.tv.data.history.WatchEntry
+import me.desidubanime.tv.data.model.Anime
 import me.desidubanime.tv.data.model.HomeFeed
+import me.desidubanime.tv.data.model.HomeSource
 import me.desidubanime.tv.ui.common.UiState
 
 class HomeViewModel : ViewModel() {
     private val repo = ServiceLocator.repository
 
-    private val _state = MutableStateFlow<UiState<HomeFeed>>(UiState.Loading)
-    val state: StateFlow<UiState<HomeFeed>> = _state.asStateFlow()
+    /**
+     * WHICH HOME IS OPEN. ADH is the default and stays the default.
+     *
+     * The two sites have their own home pages now (each with Continue Watching,
+     * New Episodes, New Releases and All), because they upload on completely
+     * different schedules. Only ADH refreshes by itself — T4A is fetched when
+     * the viewer opens it and then left alone until the Refresh button is
+     * pressed there.
+     */
+    private val _homeSource = MutableStateFlow(HomeSource.ADH)
+    val homeSource: StateFlow<HomeSource> = _homeSource.asStateFlow()
+
+    /** One feed per home page, both kept while the app is alive. */
+    private val adhState = MutableStateFlow<UiState<HomeFeed>>(UiState.Loading)
+    private val twState = MutableStateFlow<UiState<HomeFeed>>(UiState.Loading)
+
+    private fun stateOf(source: HomeSource): MutableStateFlow<UiState<HomeFeed>> =
+        if (source == HomeSource.TW) twState else adhState
+
+    /** The feed of the home page the viewer is on. */
+    val state: StateFlow<UiState<HomeFeed>> = combine(_homeSource, adhState, twState) { source, adh, tw ->
+        if (source == HomeSource.TW) tw else adh
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), UiState.Loading)
 
     /**
      * True while ANY feed load is in flight — cold start, ON_RESUME refresh, or
@@ -54,55 +79,69 @@ class HomeViewModel : ViewModel() {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     /**
-     * Sidebar browsing: 0 = the cached Home feed; N>0 = page N of
-     * [pageSource]'s library (never cached, loaded on demand).
+     * Sidebar browsing: 0 = the open home page; N>0 = page N of the library of
+     * the home that is currently selected (ADH or T4A).
      */
     private val _selectedPage = MutableStateFlow(0)
     val selectedPage: StateFlow<Int> = _selectedPage.asStateFlow()
 
-    /**
-     * WHICH LIBRARY the numbered pages belong to: "ADH" or "TW".
-     *
-     * The two sites are browsed separately — each has its own Page 1..N under
-     * its own sidebar header — because they upload on their own schedules and a
-     * merged catalogue hid that. Opening a card still shows both sources'
-     * servers when the anime exists on both.
-     */
-    private val _pageSource = MutableStateFlow("ADH")
-    val pageSource: StateFlow<String> = _pageSource.asStateFlow()
-
     /** Page counts per library, fetched lazily on the first press. */
     private val _adhPages = MutableStateFlow(PAGE_COUNT_GUESS)
-    val adhPages: StateFlow<Int> = _adhPages.asStateFlow()
     private val _twPages = MutableStateFlow(PAGE_COUNT_GUESS)
-    val twPages: StateFlow<Int> = _twPages.asStateFlow()
     private var adhCountKnown = false
     private var twCountKnown = false
 
-    private val _pageAnime = MutableStateFlow<UiState<List<me.desidubanime.tv.data.model.Anime>>>(UiState.Loading)
-    val pageAnime: StateFlow<UiState<List<me.desidubanime.tv.data.model.Anime>>> = _pageAnime.asStateFlow()
+    /** Page count of the library of the selected home. */
+    val pageCount: StateFlow<Int> = combine(_homeSource, _adhPages, _twPages) { source, adh, tw ->
+        if (source == HomeSource.TW) tw else adh
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), PAGE_COUNT_GUESS)
 
-    private var pageJob: kotlinx.coroutines.Job? = null
+    private val _pageAnime = MutableStateFlow<UiState<List<Anime>>>(UiState.Loading)
+    val pageAnime: StateFlow<UiState<List<Anime>>> = _pageAnime.asStateFlow()
+
+    private var pageJob: Job? = null
+    private var adhJob: Job? = null
+    private var twJob: Job? = null
 
     /**
-     * Open page [page] (1+) of the [source] library; 0 goes back to Home.
+     * Open one of the two home pages. ADH is always ready (it loads at start
+     * and refreshes itself); T4A loads the FIRST time it is opened and is not
+     * refetched on later visits.
      */
-    fun selectPage(source: String, page: Int) {
+    fun selectHome(source: HomeSource) {
+        cancelRefresh()
+        val changed = _homeSource.value != source
+        _homeSource.value = source
+        if (changed) {
+            _selectedPage.value = 0
+            pageJob?.cancel()
+        }
+        when (source) {
+            HomeSource.ADH -> if (adhState.value !is UiState.Success) ensureAdh()
+            HomeSource.TW -> if (twState.value !is UiState.Success) ensureTw()
+        }
+    }
+
+    /**
+     * Open page [page] (1+) of the library of the selected home; 0 goes back to
+     * that home.
+     */
+    fun selectPage(page: Int) {
         if (page <= 0) {
             _selectedPage.value = 0
             return
         }
-        val tw = source == "TW"
-        _pageSource.value = source
+        val source = _homeSource.value
         _selectedPage.value = page
         _pageAnime.value = UiState.Loading
         pageJob?.cancel()
         pageJob = viewModelScope.launch {
             // The real page count needs the catalogue, which is a fetch of its
             // own — do it once per source, never at app start.
-            if (if (tw) !twCountKnown else !adhCountKnown) {
-                runCatching { repo.libraryPages(tw = tw) }.onSuccess { n ->
-                    if (tw) {
+            val known = if (source == HomeSource.TW) twCountKnown else adhCountKnown
+            if (!known) {
+                runCatching { repo.libraryPages(source) }.onSuccess { n ->
+                    if (source == HomeSource.TW) {
                         _twPages.value = n
                         twCountKnown = true
                     } else {
@@ -111,8 +150,10 @@ class HomeViewModel : ViewModel() {
                     }
                 }
             }
-            val list = runCatching { repo.libraryPage(tw = tw, page = page) }
-                .getOrDefault(emptyList())
+            val list = runCatching { repo.libraryPage(source, page) }.getOrDefault(emptyList())
+            // The viewer may have moved on (another page, another home) while
+            // this was loading — never publish a stale page.
+            if (_selectedPage.value != page) return@launch
             _pageAnime.value = if (list.isEmpty()) {
                 UiState.Error("No anime found on that page.")
             } else {
@@ -129,10 +170,10 @@ class HomeViewModel : ViewModel() {
     }
 
     init {
-        load()
-        // Don't fetch the page counts at app start — that triggers
-        // mergedCatalog() and its catalogue requests. The default estimate is
-        // fine; the real count is fetched lazily on the first page press.
+        load(HomeSource.ADH)
+        // Don't fetch the page counts at app start — that triggers catalogue
+        // requests. The default estimate is fine; the real count is fetched
+        // lazily on the first page press.
     }
 
     /**
@@ -146,24 +187,24 @@ class HomeViewModel : ViewModel() {
      * and Anime are data classes, so the comparison is structural and cheap
      * next to a repaint.
      */
-    private var lastPublished: HomeFeed? = null
+    private val lastPublished = HashMap<HomeSource, HomeFeed>()
 
     /** When the current repo call started — the "home" timing lines read this. */
     private var loadStartedAt = 0L
 
-    private fun publish(feed: HomeFeed) {
+    private fun publish(source: HomeSource, feed: HomeFeed) {
         val took = if (loadStartedAt > 0) System.currentTimeMillis() - loadStartedAt else -1L
-        if (feed == lastPublished) {
+        if (lastPublished[source] == feed) {
             // Visible on the TV in Settings → Server log: proves a return to
             // Home cost a feed build but no repaint.
-            me.desidubanime.tv.data.DebugLog.log("home", "feed unchanged after ${took}ms — no repaint")
+            me.desidubanime.tv.data.DebugLog.log("home", "${source.name} feed unchanged after ${took}ms — no repaint")
             return
         }
-        lastPublished = feed
-        _state.value = UiState.Success(feed)
+        lastPublished[source] = feed
+        stateOf(source).value = UiState.Success(feed)
         me.desidubanime.tv.data.DebugLog.log(
             "home",
-            "feed painted in ${took}ms (${feed.all.size} cards) — grid rebuilt",
+            "${source.name} feed painted in ${took}ms (${feed.all.size} cards) — grid rebuilt",
         )
     }
 
@@ -172,11 +213,14 @@ class HomeViewModel : ViewModel() {
      * foreground (RESUMED). TV apps stay alive for days, so without this the
      * feed freezes at whatever launch time saw; repo's 60s TTL keeps rapid
      * back-and-forth navigation free.
+     *
+     * ADH ONLY. T4A must never refresh on its own: while that page is open this
+     * is a no-op, and the Refresh button is what updates it.
      */
-    private var refreshJob: kotlinx.coroutines.Job? = null
-    private var delayedRefreshJob: kotlinx.coroutines.Job? = null
+    private var refreshJob: Job? = null
+    private var delayedRefreshJob: Job? = null
     /** The Refresh-button load, distinct from the automatic foreground refresh. */
-    private var manualRefresh: kotlinx.coroutines.Job? = null
+    private var manualRefresh: Job? = null
 
     fun cancelRefresh() {
         refreshJob?.cancel()
@@ -201,18 +245,21 @@ class HomeViewModel : ViewModel() {
     }
 
     fun refresh() {
+        if (_homeSource.value != HomeSource.ADH) return
         refreshJob?.cancel()
         loadStartedAt = System.currentTimeMillis()
         refreshJob = viewModelScope.launch {
-            runCatching { tracked { repo.homeFeed() } }
-                .onSuccess { publish(it) }
+            runCatching { tracked { repo.homeFeed(HomeSource.ADH) } }
+                .onSuccess { publish(HomeSource.ADH, it) }
             // Failure: keep showing what we have.
         }
     }
 
     /**
-     * Manual refresh (refresh button): bypasses the 60s cache TTL so the feed
-     * REALLY updates. The spinner runs off [feedLoading] like every other load.
+     * Manual refresh (refresh button): bypasses the cache TTL so the feed
+     * REALLY updates. For ADH that is the same forced rebuild it always was;
+     * for T4A this is the ONLY way that page is ever refreshed. The spinner
+     * runs off [feedLoading] like every other load.
      */
     fun refreshNow() {
         // ONLY a manual refresh in flight blocks another press. This used to
@@ -224,14 +271,30 @@ class HomeViewModel : ViewModel() {
         // beside the automatic one without downloading anything twice.
         if (manualRefresh?.isActive == true) return
         refreshJob?.cancel()
+        val source = _homeSource.value
         loadStartedAt = System.currentTimeMillis()
         val job = viewModelScope.launch {
-            runCatching { tracked { repo.refreshHomeFeed() } }
-                .onSuccess { publish(it) }
+            runCatching { tracked { repo.refreshHomeFeed(source) } }
+                .onSuccess { publish(source, it) }
             // Failure: keep whatever we have.
         }
         refreshJob = job
         manualRefresh = job
+    }
+
+    /** Retry the page that is on screen (the Error screen's Retry button). */
+    fun load() {
+        load(_homeSource.value)
+    }
+
+    private fun ensureAdh() {
+        if (adhJob?.isActive == true || adhState.value is UiState.Success) return
+        load(HomeSource.ADH)
+    }
+
+    private fun ensureTw() {
+        if (twJob?.isActive == true || twState.value is UiState.Success) return
+        load(HomeSource.TW)
     }
 
     /**
@@ -240,24 +303,27 @@ class HomeViewModel : ViewModel() {
      * in the fresh feed when the network answers. Errors only surface when
      * there was nothing cached to show.
      */
-    fun load() {
-        val hadData = _state.value is UiState.Success
-        if (!hadData) _state.value = UiState.Loading
+    private fun load(source: HomeSource) {
+        val flow = stateOf(source)
+        (if (source == HomeSource.TW) twJob else adhJob)?.cancel()
+        val hadData = flow.value is UiState.Success
+        if (!hadData) flow.value = UiState.Loading
         loadStartedAt = System.currentTimeMillis()
-        viewModelScope.launch {
+        val job = viewModelScope.launch {
             if (!hadData) {
-                repo.cachedFeed()?.let { cached ->
-                    if (_state.value is UiState.Loading) publish(cached)
+                repo.cachedFeed(source)?.let { cached ->
+                    if (flow.value is UiState.Loading) publish(source, cached)
                 }
             }
-            runCatching { tracked { repo.homeFeed() } }
-                .onSuccess { publish(it) }
+            runCatching { tracked { repo.homeFeed(source) } }
+                .onSuccess { publish(source, it) }
                 .onFailure {
-                    if (_state.value !is UiState.Success) {
-                        _state.value = UiState.Error(it.message ?: "Failed to load")
+                    if (flow.value !is UiState.Success) {
+                        flow.value = UiState.Error(it.message ?: "Failed to load")
                     }
                 }
         }
+        if (source == HomeSource.TW) twJob = job else adhJob = job
     }
 
     private companion object {

@@ -12,6 +12,7 @@ import me.desidubanime.tv.data.model.AdhInfo
 import me.desidubanime.tv.data.model.Anime
 import me.desidubanime.tv.data.model.Episode
 import me.desidubanime.tv.data.model.HomeFeed
+import me.desidubanime.tv.data.model.HomeSource
 import me.desidubanime.tv.data.model.HubEpisode
 import me.desidubanime.tv.data.model.HubLink
 import me.desidubanime.tv.data.model.LinkSource
@@ -82,14 +83,11 @@ class AnimeRepository(
         if (catalogWarmStarted) return
         catalogWarmStarted = true
         bgScope.launch { runCatching { warmAdhCatalog() } }
-        // Staggered. Two catalogs fetched at once means two simultaneous
-        // page+JSON storms over the TV's single Wi-Fi radio while the viewer is
-        // already scrolling the feed that just landed. A small offset keeps the
-        // device responsive and costs the catalogs nothing in the end.
-        bgScope.launch {
-            kotlinx.coroutines.delay(CATALOG_STAGGER_MS)
-            runCatching { warmTwCatalog() }
-        }
+        // ToonWorld4All is deliberately NOT warmed here any more. It has its
+        // own home page now and must not be refreshed on its own: its
+        // catalogue is fetched the first time the viewer opens the T4A home (or
+        // one of its pages), and not before. Startup stays purely ADH — which
+        // also keeps a slow or blocked T4A off the launch path.
     }
 
     /**
@@ -132,7 +130,7 @@ class AnimeRepository(
             // Open the gate first, THEN refresh once — the re-merge stamps
             // cards with sourcesResolved=true and the source sets are final.
             sourcesGraceElapsed = true
-            if (!sourcesCompleteRaw()) refreshFeedIfSourcesComplete(delayMs = 0L)
+            if (!sourcesCompleteRaw()) refreshAdhFeedSoon(delayMs = 0L)
         }
     }
 
@@ -180,7 +178,7 @@ class AnimeRepository(
             runCatching { probeStore?.load() }.getOrNull().orEmpty()
                 .forEach { (k, v) -> episodeProbes.putIfAbsent(k, v) }
             if (episodeProbes.values.any { it.count == 0 && it.zeros >= ZERO_STRIKES }) {
-                runCatching { refreshFeedIfSourcesComplete(delayMs = 0L) }
+                runCatching { refreshAdhFeedSoon(delayMs = 0L) }
             }
         }
     }
@@ -274,7 +272,7 @@ class AnimeRepository(
         }
         if (emptySeen) {
             invalidateFeed()
-            runCatching { refreshFeedIfSourcesComplete(delayMs = 0L) }
+            runCatching { refreshAdhFeedSoon(delayMs = 0L) }
         }
     }
 
@@ -326,11 +324,21 @@ class AnimeRepository(
     // In-memory caches so back-navigation and re-opens render instantly.
     private data class Cached<T>(val at: Long, val value: T)
 
-    private var feedCache: Cached<HomeFeed>? = null
+    /**
+     * ONE FEED PER HOME PAGE. ADH and T4A have separate homes now, each with
+     * its own sections, its own stamps and its own refresh policy — ADH is
+     * refreshed on startup / foreground, T4A only when the viewer opens it or
+     * presses Refresh there.
+     */
+    private var adhFeedCache: Cached<HomeFeed>? = null
+    private var twFeedCache: Cached<HomeFeed>? = null
 
-    /** In-flight feed load — concurrent callers join it instead of duplicating. */
+    private fun feedCacheOf(source: HomeSource): Cached<HomeFeed>? =
+        if (source == HomeSource.TW) twFeedCache else adhFeedCache
+
+    /** In-flight feed loads — concurrent callers join one instead of duplicating. */
     private val feedLoadLock = Any()
-    private var feedLoad: CompletableDeferred<HomeFeed>? = null
+    private val feedLoads = HashMap<HomeSource, CompletableDeferred<HomeFeed>>()
 
     /**
      * Bounded LRU map — the caches below outlive the activity but not the
@@ -399,8 +407,8 @@ class AnimeRepository(
      * domain rotations — same database), so they survive the swap.
      */
     fun invalidateAdhCaches() {
-        synchronized(feedLoadLock) { feedCache = null }
-        pageCatalog = null
+        invalidateFeed(HomeSource.ADH)
+        adhPageCatalog = null
         adhCatalog = null
         adhWindow = null
         adhByAnimeId.clear()
@@ -410,8 +418,8 @@ class AnimeRepository(
 
     /** ToonWorld4All domain changed — drop the TW catalog + merged feed. */
     fun invalidateTwCaches() {
-        synchronized(feedLoadLock) { feedCache = null }
-        pageCatalog = null
+        invalidateFeed(HomeSource.TW)
+        twPageCatalog = null
         twCatalog = null
         twWindow = null
         twByAnimeId.clear()
@@ -438,27 +446,34 @@ class AnimeRepository(
             val posts = adh.allPosts()
             if (posts.isNotEmpty()) {
                 adhCatalog = Cached(System.currentTimeMillis(), posts)
-                invalidateFeed()
-                // Only if the first feed has already landed. The catalog fetch
+                adhPageCatalog = null
+                invalidateFeed(HomeSource.ADH)
+                // Only if the ADH home has already landed. The catalog fetch
                 // itself now runs at process start, but the ~600-page slug
                 // sweep it used to chain into must NOT — that was the whole
                 // cause of the cold-start stall. startBackgroundWork() picks it
                 // up if the catalog beat the feed here.
-                refreshFeedIfSourcesComplete(BADGE_REFIRE_MS)
+                refreshAdhFeedSoon(BADGE_REFIRE_MS)
             }
         } finally {
             catalogFetching = false
         }
     }
 
-    /** Same as [warmAdhCatalog] for ToonWorld4All. */
+    /**
+     * The FULL ToonWorld4All catalogue. Called only from the T4A home and its
+     * pages — never at process start — so the complete T4A library costs one
+     * set of requests the FIRST time the viewer opens that page, and nothing
+     * again until the catalogue is invalidated.
+     */
     private suspend fun warmTwCatalog() {
         if (twCatalog.fresh(ADH_CATALOG_TTL_MS) != null) return
         val posts = tw.allPosts()
         if (posts.isNotEmpty()) {
             twCatalog = Cached(System.currentTimeMillis(), posts)
-            invalidateFeed()
-            refreshFeedIfSourcesComplete(BADGE_REFIRE_MS)
+            // The page grid was built from whatever window was on hand; the
+            // next press uses the full catalogue.
+            twPageCatalog = null
         }
     }
 
@@ -495,8 +510,14 @@ class AnimeRepository(
         }
         .asCoroutineDispatcher()
 
-    private fun refreshFeedIfSourcesComplete(delayMs: Long = RE_MERGE_DEBOUNCE_MS) {
-        if (!sourcesComplete()) return
+    /**
+     * Rebuild the ADH home in the background (its catalogue landed, a card was
+     * proven empty, …). ADH ONLY: T4A is never re-merged behind the viewer's
+     * back — its page updates when it is opened or refreshed.
+     */
+    private fun refreshAdhFeedSoon(delayMs: Long = RE_MERGE_DEBOUNCE_MS) {
+        // Nothing on screen to refresh: the load in flight builds it anyway.
+        if (adhFeedCache == null) return
         synchronized(feedLoadLock) {
             remergeJob?.cancel()
             remergeJob = bgScope.launch {
@@ -505,7 +526,7 @@ class AnimeRepository(
                 // poster). It must never land while the viewer is clicking
                 // through the app — that is a visible hitch, not a refresh.
                 InteractionGate.awaitQuiet(RE_MERGE_QUIET_MS)
-                runCatching { fetchHomeFeed() }
+                runCatching { fetchHomeFeed(HomeSource.ADH) }
             }
         }
     }
@@ -621,75 +642,89 @@ class AnimeRepository(
         return if (changed) out else list
     }
 
-    private fun invalidateFeed() {
-        synchronized(feedLoadLock) { feedCache = null }
+    /** Drop a feed cache — both when [source] is omitted (a learned source). */
+    private fun invalidateFeed(source: HomeSource? = null) {
+        synchronized(feedLoadLock) {
+            if (source == null || source == HomeSource.ADH) adhFeedCache = null
+            if (source == null || source == HomeSource.TW) twFeedCache = null
+        }
     }
 
     private fun <T> Cached<T>?.fresh(ttlMs: Long): T? =
         if (this != null && System.currentTimeMillis() - at < ttlMs) value else null
 
-    /** Full merged catalog for the sidebar pages (10-min TTL). */
-    private var pageCatalog: Cached<List<Anime>>? = null
+    /** Per-source browse catalogs for the numbered pages (10-min TTL each). */
+    private var adhPageCatalog: Cached<List<Anime>>? = null
+    private var twPageCatalog: Cached<List<Anime>>? = null
 
     /**
-     * The browseable catalog: EVERY anime from both live sites, merged.
-     *  - ADH posts are primary; each one is a card.
-     *  - ToonWorld4All posts with no ADH twin become their own TW-only cards,
-     *    so nothing reachable is missing from browsing.
-     * Every source call runs on the bulk client (sidebar data, not
-     * click-critical).
+     * ADH posts already in memory, for fusing T4A cards — NEVER a network
+     * call. A T4A card that cannot be fused right now still opens and plays:
+     * the detail page resolves the other source on demand.
      */
-    private suspend fun mergedCatalog(): List<Anime> = withContext(Dispatchers.IO) {
-        pageCatalog.fresh(ADH_CATALOG_TTL_MS)?.let { return@withContext it }
-        coroutineScope {
-            // Sidebar data, not click-critical — everything runs on the bulk
-            // lane, which yields to clicks at InteractionGate.
-            val adhDeferred = async { runCatching { adhPostsForMerge(Network.bulk) }.getOrDefault(emptyList()) }
-            val twDeferred = async { runCatching { twPostsForMerge(Network.bulk) }.getOrDefault(emptyList()) }
-            val mergedAdh = mergeAdhFirst(adhDeferred.await(), Network.bulk)
-            // Same duplicate collapsing as the home feed — browsing the catalog
-            // pages must not show the same anime as two or three cards either.
-            // Upcoming (0-episode placeholder) cards stay out of browsing.
-            val merged = attachKnownSources(
-                collapseDuplicates(
-                    mergeTw(mergedAdh, twDeferred.await())
-                        .sortedWith(
-                            compareByDescending<Anime> {
-                                maxOf(recencyStamp(it), releaseStamp(it))
-                            }.thenBy { it.id },
-                        ),
-                ),
-            )
-                .let { pruneEmpty(it) }
-            if (merged.isNotEmpty()) {
-                pageCatalog = Cached(System.currentTimeMillis(), merged)
-            }
-            merged
-        }
-    }
+    private fun knownAdhPosts(): List<AdhInfo> =
+        adhCatalog?.value ?: adhWindow?.value ?: emptyList()
 
     /**
      * THE ANIMEDUBHINDI LIBRARY — every card ADH carries, newest ADH update
      * first. Browsing is per source now (the two sites upload on their own
      * schedules), but a card that also exists on ToonWorld4All keeps BOTH
-     * source links, so opening it from here still lists both sites' servers.
+     * source links when they are known, so opening it from here still lists
+     * both sites' servers.
+     *
+     * Sidebar data, not click-critical — everything runs on the bulk lane,
+     * which yields to clicks at InteractionGate. Nothing here fetches T4A.
      */
-    private suspend fun adhLibrary(): List<Anime> = mergedCatalog()
-        .filter { it.adhPostId != null }
-        .sortedWith(compareByDescending<Anime> { recencyStamp(it) }.thenBy { it.id })
+    private suspend fun adhLibrary(): List<Anime> = withContext(Dispatchers.IO) {
+        adhPageCatalog.fresh(ADH_CATALOG_TTL_MS)?.let { return@withContext it }
+        coroutineScope {
+            val posts = runCatching { adhPostsForMerge(Network.bulk) }.getOrDefault(emptyList())
+            var cards = withContext(mergeLane) { mergeAdhFirst(posts, Network.bulk) }
+            // Same duplicate collapsing as the home feed — browsing the catalog
+            // pages must not show the same anime as two or three cards either.
+            cards = withContext(mergeLane) { attachKnownSources(collapseDuplicates(cards)) }
+            cards = pruneEmpty(cards)
+                .filter { it.adhPostId != null }
+                .sortedWith(compareByDescending<Anime> { recencyStamp(it) }.thenBy { it.id })
+            if (cards.isNotEmpty()) {
+                adhPageCatalog = Cached(System.currentTimeMillis(), cards)
+            }
+            cards
+        }
+    }
 
-    /** The ToonWorld4All library, newest T4A upload first. */
-    private suspend fun twLibrary(): List<Anime> = mergedCatalog()
-        .filter { it.twPostId != null }
-        .sortedWith(compareByDescending<Anime> { twStamp(it) }.thenBy { it.id })
+    /**
+     * THE TOONWORLD4ALL LIBRARY, newest T4A upload first — built from the T4A
+     * catalogue only (fetched when the viewer opens the T4A home or its
+     * pages), fused with whatever ADH posts are already in memory.
+     */
+    private suspend fun twLibrary(): List<Anime> = withContext(Dispatchers.IO) {
+        twPageCatalog.fresh(ADH_CATALOG_TTL_MS)?.let { return@withContext it }
+        coroutineScope {
+            runCatching { warmTwCatalog() }
+            val posts = runCatching { twPostsForMerge(Network.bulk) }.getOrDefault(emptyList())
+            val adhCards = withContext(mergeLane) { mergeAdhFirst(knownAdhPosts(), Network.bulk) }
+            var cards = withContext(mergeLane) { mergeTw(adhCards, posts) }
+            cards = withContext(mergeLane) { attachKnownSources(collapseDuplicates(cards)) }
+            cards = pruneEmpty(cards)
+                .filter { it.twPostId != null }
+                .sortedWith(compareByDescending<Anime> { twStamp(it) }.thenBy { it.id })
+            if (cards.isNotEmpty()) {
+                twPageCatalog = Cached(System.currentTimeMillis(), cards)
+            }
+            cards
+        }
+    }
 
-    /** Sidebar page count for one source's library ([tw] picks ToonWorld4All). */
-    suspend fun libraryPages(tw: Boolean): Int =
-        pagesOf(if (tw) twLibrary() else adhLibrary())
+    /** Sidebar page count for one source's library. */
+    suspend fun libraryPages(source: HomeSource): Int = pagesOf(library(source))
 
     /** Page N (1+) of one source's library. */
-    suspend fun libraryPage(tw: Boolean, page: Int): List<Anime> =
-        pageOf(if (tw) twLibrary() else adhLibrary(), page)
+    suspend fun libraryPage(source: HomeSource, page: Int): List<Anime> =
+        pageOf(library(source), page)
+
+    private suspend fun library(source: HomeSource): List<Anime> =
+        if (source == HomeSource.TW) twLibrary() else adhLibrary()
 
     private fun pagesOf(list: List<Anime>): Int =
         ((list.size + PAGE_SIZE - 1) / PAGE_SIZE).coerceAtLeast(1)
@@ -697,9 +732,15 @@ class AnimeRepository(
     private fun pageOf(list: List<Anime>, page: Int): List<Anime> =
         list.drop((page - 1) * PAGE_SIZE).take(PAGE_SIZE)
 
-    /** T4A's own newest-update stamp — the order T4A's library uses. */
+    /** T4A's own newest-update stamp — the order T4A's home and library use. */
     private fun twStamp(a: Anime): String =
         a.twPostId?.let { twByAnimeId[a.id]?.modified }.orEmpty().ifBlank { a.updatedAt }
+
+    /** T4A's own release date — the "new releases" order of the T4A home. */
+    private fun twReleaseStamp(a: Anime): String {
+        val twDate = a.twPostId?.let { twByAnimeId[a.id]?.date }.orEmpty()
+        return twDate.ifBlank { a.publishedAt }
+    }
 
     /**
      * Home sections, merged across both live sites — ADH is the primary
@@ -712,31 +753,38 @@ class AnimeRepository(
      * caller wins, everyone waits on the SAME fetch, and the result is shared.
      */
     /**
-     * Manual refresh from the home screen's refresh button: bypasses the 60s
-     * TTL so it ALWAYS re-fetches. The join guard in [homeFeed] still dedupes
-     * concurrent fetches, and the old feed stays visible until the new one
-     * lands (no blank flash).
+     * Manual refresh from the refresh button, for the home page the viewer is
+     * on: bypasses the TTL so it ALWAYS re-fetches. The join guard in
+     * [homeFeed] still dedupes concurrent fetches, and the old feed stays
+     * visible until the new one lands (no blank flash).
+     *
+     * ADH keeps its "anything new?" probe. T4A is ALWAYS a full rebuild — it is
+     * only ever refreshed on request, which is exactly what this is.
      */
-    suspend fun refreshHomeFeed(): HomeFeed = withContext(Dispatchers.IO) {
-        val base = feedCache?.value ?: feedStore?.load()
-        val cursor = loadFeedCursor()
-        if (base != null && cursor != null && cursor.savedAt > 0L) {
-            // Biased towards rebuilding: if the probe itself fails, fall through
-            // to the full merge rather than serving a possibly stale feed.
-            val changed = runCatching { probeForNewContent(cursor) }.getOrDefault(true)
-            if (!changed) {
-                DebugLog.log("feed", "refresh: nothing new since last build — cache reused")
-                feedCache = Cached(System.currentTimeMillis(), base)
-                // The probe may be the only thing this session ran, and the
-                // sweeps still need their kick. Idempotent.
-                startBackgroundWork()
-                return@withContext base
+    suspend fun refreshHomeFeed(source: HomeSource = HomeSource.ADH): HomeFeed =
+        withContext(Dispatchers.IO) {
+            if (source == HomeSource.ADH) {
+                val base = adhFeedCache?.value ?: feedStore?.load(HomeSource.ADH)
+                val cursor = loadFeedCursor()
+                if (base != null && cursor != null && cursor.savedAt > 0L) {
+                    // Biased towards rebuilding: if the probe itself fails, fall
+                    // through to the full merge rather than serving a possibly
+                    // stale feed.
+                    val changed = runCatching { probeForNewContent(cursor) }.getOrDefault(true)
+                    if (!changed) {
+                        DebugLog.log("feed", "refresh: nothing new since last build — cache reused")
+                        adhFeedCache = Cached(System.currentTimeMillis(), base)
+                        // The probe may be the only thing this session ran, and
+                        // the sweeps still need their kick. Idempotent.
+                        startBackgroundWork()
+                        return@withContext base
+                    }
+                    DebugLog.log("feed", "refresh: something new — rebuilding")
+                }
             }
-            DebugLog.log("feed", "refresh: something new — rebuilding")
+            invalidateFeed(source)
+            homeFeed(source)
         }
-        synchronized(feedLoadLock) { feedCache = null }
-        homeFeed()
-    }
 
     /**
      * Last build's coverage, read from disk on each refresh instead of kept in
@@ -776,43 +824,42 @@ class AnimeRepository(
      * refresh degrades to the old full rebuild instead of hiding new episodes.
      */
     private suspend fun probeForNewContent(cursor: FeedCursor): Boolean = withContext(Dispatchers.IO) {
-        // ASK BOTH AT ONCE.
-        //
-        // They used to run one after another, so a refresh that found nothing
-        // new paid the SUM of both network waits before it could answer — and
-        // the answers are kept for the rebuild ([adhWindow]), so asking
-        // concurrently costs no extra requests. The wall clock is now the
-        // slowest source instead of the total, and the line below says which
-        // one changed and how long the whole probe took, so a slow refresh on
-        // the TV can be read off the log instead of guessed at.
+        // ADH ONLY. This answers "has the ADH home changed?"; T4A is its own
+        // page and is not fetched on ADH's behalf any more.
         val startedAt = System.currentTimeMillis()
-        val adhD = async { runCatching { adhPostsForMerge(Network.feed) }.getOrDefault(emptyList()) }
-        val twD = async { runCatching { twPostsForMerge(Network.feed) }.getOrDefault(emptyList()) }
-        val adh = adhD.await()
-        val tw = twD.await()
+        val adh = runCatching { adhPostsForMerge(Network.feed) }.getOrDefault(emptyList())
         val adhChanged = adh.isNotEmpty() && newestStamp(adh.map { it.modified }) > cursor.adhModified
-        val twChanged = tw.isNotEmpty() && newestStamp(tw.map { it.modified }) > cursor.twModified
-        fun label(changed: Boolean, seen: Boolean) = when {
-            changed -> "changed"
-            seen -> "same"
-            else -> "no answer"
+        val label = when {
+            adhChanged -> "changed"
+            adh.isEmpty() -> "no answer"
+            else -> "same"
         }
         DebugLog.log(
             "feed",
-            "probe in ${System.currentTimeMillis() - startedAt}ms: " +
-                "ADH=${label(adhChanged, adh.isNotEmpty())} " +
-                "TW=${label(twChanged, tw.isNotEmpty())}",
+            "probe in ${System.currentTimeMillis() - startedAt}ms: ADH=$label",
         )
-        adhChanged || twChanged
+        adhChanged
     }
 
-    suspend fun homeFeed(): HomeFeed = withContext(Dispatchers.IO) {
-        feedCache.fresh(FEED_TTL_MS)?.let { return@withContext it }
+    /**
+     * One home page's feed.
+     *
+     * ADH answers from a 60s cache and is rebuilt on startup / foreground.
+     * T4A NEVER refreshes itself: once its page has been built it is served
+     * from memory until the viewer presses Refresh there (or the app restarts
+     * and the page is opened again).
+     */
+    suspend fun homeFeed(source: HomeSource = HomeSource.ADH): HomeFeed = withContext(Dispatchers.IO) {
+        if (source == HomeSource.ADH) {
+            adhFeedCache.fresh(FEED_TTL_MS)?.let { return@withContext it }
+        } else {
+            twFeedCache?.let { return@withContext it.value }
+        }
         val deferred = synchronized(feedLoadLock) {
-            feedLoad ?: CompletableDeferred<HomeFeed>().also { d ->
-                feedLoad = d
+            feedLoads[source] ?: CompletableDeferred<HomeFeed>().also { d ->
+                feedLoads[source] = d
                 bgScope.launch {
-                    runCatching { fetchHomeFeed() }
+                    runCatching { fetchHomeFeed(source) }
                         .onSuccess { d.complete(it) }
                         .onFailure {
                             // A failed feed does NOT start the sweeps — they
@@ -827,7 +874,9 @@ class AnimeRepository(
         try {
             deferred.await()
         } finally {
-            synchronized(feedLoadLock) { if (feedLoad === deferred) feedLoad = null }
+            synchronized(feedLoadLock) {
+                if (feedLoads[source] === deferred) feedLoads.remove(source)
+            }
         }
     }
 
@@ -835,108 +884,138 @@ class AnimeRepository(
      * A feed build is exactly what the viewer is waiting on at launch, so it
      * holds the priority lane: background requests park at [InteractionGate]
      * for its duration instead of competing for host bandwidth and CPU with
-     * the merge that paints Home. [fetchHomeFeedInner] is never called directly.
+     * the merge that paints Home. The per-source builders below are never
+     * called directly.
      */
-    private suspend fun fetchHomeFeed(): HomeFeed =
-        InteractionGate.holdFeed { fetchHomeFeedInner() }
+    private suspend fun fetchHomeFeed(source: HomeSource): HomeFeed =
+        InteractionGate.holdFeed {
+            if (source == HomeSource.TW) fetchTwHomeFeed() else fetchAdhHomeFeed()
+        }
 
-    private suspend fun fetchHomeFeedInner(): HomeFeed = withContext(Dispatchers.IO) {
-        coroutineScope {
-            // Everything here runs on the FEED lane (wpFeed / Network.feed) so a
-            // feed load and a click never share a connection queue.
-            val adhDeferred = async { runCatching { adhPostsForMerge(Network.feed) }.getOrDefault(emptyList()) }
-            val twDeferred = async { runCatching { twPostsForMerge(Network.feed) }.getOrDefault(emptyList()) }
+    /**
+     * THE ADH HOME — AnimeDubHindi on its own, the page the app always opened.
+     *
+     * T4A is not fetched here any more: it has its own home and must not be
+     * refreshed on ADH's behalf. A card keeps T4A links only when they are
+     * already known in memory; opening it still resolves T4A on demand, so a
+     * show on both sites lists both sites' servers.
+     */
+    private suspend fun fetchAdhHomeFeed(): HomeFeed = withContext(Dispatchers.IO) {
+        // The FEED lane (wpFeed / Network.feed) so a feed load and a click never
+        // share a connection queue.
+        val adhPosts = runCatching { adhPostsForMerge(Network.feed) }.getOrDefault(emptyList())
 
-            // ---- merge in AnimeDubHindi (PRIMARY) ----
-            val adhPosts = adhDeferred.await()
-            var all = withContext(mergeLane) { mergeAdhFirst(adhPosts, Network.feed) }
+        // ---- AnimeDubHindi: the only source of this page ----
+        var all = withContext(mergeLane) { mergeAdhFirst(adhPosts, Network.feed) }
 
-            // ---- merge in ToonWorld4All ----
-            val twPosts = twDeferred.await()
-            all = withContext(mergeLane) { mergeTw(all, twPosts) }
+        // Collapse near-duplicates into ONE card per anime: when matching fails,
+        // the same show arrives as separate cards.
+        all = withContext(mergeLane) { collapseDuplicates(all) }
 
-            // Recency order (each source's own modified stamp) so "All Anime"
-            // renders newest-first — ADH-first merging appends AD-only / TW-only
-            // cards at the end, which must not sink them out of the section.
-            all = withContext(mergeLane) {
-                all.sortedWith(
-                    compareByDescending<Anime> { maxOf(it.updatedAt, it.publishedAt) }.thenBy { it.id },
+        // Stamp sources learned outside this merge (detail-open findAdhFor /
+        // findTwFor, a T4A page opened earlier this session) so badges match
+        // the server list.
+        all = withContext(mergeLane) { attachKnownSources(all) }
+
+        // A card must have something to play — proof-based (see [pruneEmpty]).
+        all = pruneEmpty(all)
+
+        // THIS PAGE IS THE ADH LIBRARY: a T4A-only card belongs to the T4A home.
+        all = all.filter { it.adhPostId != null }
+
+        // Recency from AnimeDubHindi's own post stamp (bumped when new episode
+        // links go up); the home screen compares it against the per-anime
+        // "seen" stamp for NEW EPISODE badges.
+        all = withContext(mergeLane) {
+            all.map { it.copy(latestEpisodeAt = recencyStamp(it), publishedAt = releaseStamp(it)) }
+        }
+        all = withContext(mergeLane) { all.sortedWith(ALL_ORDER) }
+        val feed = HomeFeed(
+            newEpisodes = all.sortedWith(NEW_EPISODES_ORDER).take(NEW_EPISODES_COUNT),
+            newReleases = all.sortedWith(NEW_RELEASES_ORDER).take(NEW_RELEASES_COUNT),
+            all = all,
+        )
+        adhFeedCache = Cached(System.currentTimeMillis(), feed)
+        // Prove the newest cards in the background: an announced-but-unaired
+        // season shows a normal page with zero episode links, and only that
+        // page can say so. AFTER the feed is on screen, on the bulk lane.
+        bgScope.launch { runCatching { verifyEmptyCards(feed.all) } }
+        // DISK WRITES ARE NOT ON THE PAINT PATH.
+        bgScope.launch { runCatching { feedStore?.save(HomeSource.ADH, feed) } }
+        // Record what this build covered, so the next refresh can ask "anything
+        // new?" instead of rebuilding. Stamped FROM the source, not the clock.
+        bgScope.launch {
+            runCatching {
+                saveFeedCursor(
+                    FeedCursor(
+                        adhModified = newestStamp(adhPosts.map { p -> p.modified }),
+                        savedAt = System.currentTimeMillis(),
+                    ),
                 )
             }
-
-            // Collapse near-duplicates into ONE card per anime: when matching
-            // fails, the same show arrives as separate ADH-only / AD-only /
-            // TW-only cards. Runs BEFORE the recency stamping below so the fused card's
-            // stamps are computed from every source it absorbed.
-            all = withContext(mergeLane) { collapseDuplicates(all) }
-
-            // Stamp sources learned outside this merge (detail-open findAdhFor,
-            // background slug sweep) so badges match the server list. Before
-            // the upcoming-filter below, which keys off adhEpisodesUrl.
-            all = withContext(mergeLane) { attachKnownSources(all) }
-
-            // A card must have something to play. `upcoming` is dead (nothing
-            // sets it since DesiDubAnime left), so this is proof-based instead:
-            // a card leaves only when every one of its series pages was read
-            // twice and held no episode.
-            all = pruneEmpty(all)
-
-            // Recency from AnimeDubHindi's own post stamp (bumped when new
-            // episode links go up); the home screen compares it against the
-            // per-anime "seen" stamp for NEW EPISODE badges. It is a pure
-            // function of the ADH post (see [recencyStamp]), so the window
-            // merge and the full-catalog merge stamp the same card identically
-            // — no record on disk is needed to keep the order stable.
-            all = withContext(mergeLane) {
-                all.map { it.copy(latestEpisodeAt = recencyStamp(it), publishedAt = releaseStamp(it)) }
-            }
-            // "All Anime" uses the same ADH-only recency, so a late
-            // ToonWorld4All upload cannot move the grid either.
-            all = withContext(mergeLane) { all.sortedWith(ALL_ORDER) }
-            val newEpisodes = all.sortedWith(NEW_EPISODES_ORDER).take(NEW_EPISODES_COUNT)
-            val newReleases = all.sortedWith(NEW_RELEASES_ORDER).take(NEW_RELEASES_COUNT)
-
-            HomeFeed(newEpisodes = newEpisodes, newReleases = newReleases, all = all)
-                .also { feedCache = Cached(System.currentTimeMillis(), it) }
-                // Prove the newest cards in the background: an announced-but-
-                // unaired season shows a normal page with zero episode links,
-                // and only that page can say so. This runs AFTER the feed is
-                // on screen, on the bulk lane, and re-merges if it finds one.
-                .also { feed -> bgScope.launch { runCatching { verifyEmptyCards(feed.all) } } }
-                // DISK WRITES ARE NOT ON THE PAINT PATH. Serialising the whole
-                // feed and the cursor before returning made Home wait for two
-                // file writes it does not need; they now run after the feed is
-                // already on screen.
-                .also { feed -> bgScope.launch { runCatching { feedStore?.save(feed) } } }
-                // Record what this build covered, so the next refresh can ask
-                // "anything new?" instead of rebuilding. Stamped FROM the
-                // sources, not from the clock: a source that was slow but
-                // already current must not look newer than its own newest post.
-                .also {
-                    val cursor = FeedCursor(
-                        adhModified = newestStamp(adhPosts.map { p -> p.modified }),
-                        twModified = newestStamp(twPosts.map { p -> p.modified }),
-                        savedAt = System.currentTimeMillis(),
-                    )
-                    bgScope.launch {
-                        runCatching { saveFeedCursor(cursor) }
-                    }
-                }
-                // The user is looking at a feed now — background sweeps may
-                // start. Until this point they'd be competing with the one
-                // thing the app owes the user on open.
-                .also { startBackgroundWork() }
         }
+        // The user is looking at a feed now — background sweeps may start.
+        startBackgroundWork()
+        feed
     }
 
     /**
-     * Last persisted feed for instant cold-start paint (may be hours old).
-     * Null on first-ever launch. Cheap: one small JSON file off disk.
+     * THE T4A HOME — ToonWorld4All on its own. This is the ONLY place T4A is
+     * fetched during normal use: the page is built when the viewer opens it (or
+     * presses Refresh there), never from the ADH path and never in the
+     * background.
+     *
+     * Cards are fused with the ADH posts already in memory (no request), so a
+     * show on both sites opens from here with both sites' servers.
      */
-    suspend fun cachedFeed(): HomeFeed? = withContext(Dispatchers.IO) {
-        feedCache.fresh(FEED_TTL_MS)?.let { return@withContext it }
-        feedStore?.load()
+    private suspend fun fetchTwHomeFeed(): HomeFeed = withContext(Dispatchers.IO) {
+        // Full catalogue on the first open, so "All" and the page count are
+        // complete instead of a 100-post window.
+        runCatching { warmTwCatalog() }
+        val twPosts = runCatching { twPostsForMerge(Network.feed) }.getOrDefault(emptyList())
+
+        var all = withContext(mergeLane) {
+            mergeTw(mergeAdhFirst(knownAdhPosts(), Network.feed), twPosts)
+        }
+        all = withContext(mergeLane) { collapseDuplicates(all) }
+        all = withContext(mergeLane) { attachKnownSources(all) }
+        all = pruneEmpty(all)
+
+        // THIS PAGE IS THE T4A LIBRARY: an ADH-only card belongs to the ADH home.
+        all = all.filter { it.twPostId != null }
+
+        // T4A's OWN stamps order this page — when T4A published the show and
+        // when it last added an episode there. (ADH's stamps order ADH's page.)
+        all = withContext(mergeLane) {
+            all.map { it.copy(latestEpisodeAt = twStamp(it), publishedAt = twReleaseStamp(it)) }
+        }
+        all = withContext(mergeLane) { all.sortedWith(ALL_ORDER) }
+        val feed = HomeFeed(
+            newEpisodes = all.sortedWith(NEW_EPISODES_ORDER).take(NEW_EPISODES_COUNT),
+            newReleases = all.sortedWith(NEW_RELEASES_ORDER).take(NEW_RELEASES_COUNT),
+            all = all,
+        )
+        twFeedCache = Cached(System.currentTimeMillis(), feed)
+        bgScope.launch { runCatching { verifyEmptyCards(feed.all) } }
+        bgScope.launch { runCatching { feedStore?.save(HomeSource.TW, feed) } }
+        feed
     }
+
+    /**
+     * Last persisted feed for instant paint (may be hours old). Null on
+     * first-ever launch. Cheap: one small JSON file off disk.
+     */
+    suspend fun cachedFeed(source: HomeSource = HomeSource.ADH): HomeFeed? =
+        withContext(Dispatchers.IO) {
+            feedCacheOf(source)?.let { cached ->
+                if (source == HomeSource.ADH) {
+                    cached.fresh(FEED_TTL_MS) ?: return@withContext cached.value
+                } else {
+                    return@withContext cached.value
+                }
+            }
+            feedStore?.load(source)
+        }
 
     /**
      * EVERY AnimeDubHindi post becomes a card on its own: ADH carries the
