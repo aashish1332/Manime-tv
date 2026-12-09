@@ -180,7 +180,10 @@ class FeedCacheStore(context: Context) {
          * Version 4 changed what the rows MEAN: New Episodes now holds only
          * the shows that gained an episode after they were added, so an older
          * file's two identical rows must not be painted again.
+         * Version 5 made the rows disjoint: a card that is in New Releases is
+         * no longer repeated in New Episodes, so a version-4 file's overlapping
+         * rows must not be painted again either.
          */
-        const val CACHE_VERSION = 4
+        const val CACHE_VERSION = 5
     }
 }

@@ -70,6 +70,38 @@ fun main() {
     expect("year boundary", HomeRows.gotNewEpisode("2025-12-31T23:30:00", "2026-01-01T00:30:00"), true)
     expect("leap day", HomeRows.gotNewEpisode("2024-02-28T12:00:00", "2024-02-29T12:00:00"), true)
 
+    println("== the two rows never share a card ==")
+    expect(
+        "a release is dropped from the episode row",
+        HomeRows.episodesWithoutReleases(listOf(1, 2, 3), listOf(2)) { it },
+        listOf(1, 3),
+    )
+    expect(
+        "episode order is kept",
+        HomeRows.episodesWithoutReleases(listOf(5, 4, 3, 2), listOf(4)) { it },
+        listOf(5, 3, 2),
+    )
+    expect(
+        "no releases -> episode row unchanged",
+        HomeRows.episodesWithoutReleases(listOf(1, 2), emptyList()) { it },
+        listOf(1, 2),
+    )
+    expect(
+        "no episodes -> empty",
+        HomeRows.episodesWithoutReleases(emptyList(), listOf(1)) { it },
+        emptyList<Int>(),
+    )
+    expect(
+        "every episode is a release -> empty",
+        HomeRows.episodesWithoutReleases(listOf(1, 2), listOf(1, 2)) { it },
+        emptyList<Int>(),
+    )
+    expect(
+        "a release not in the episode row removes nothing",
+        HomeRows.episodesWithoutReleases(listOf(1, 2), listOf(9)) { it },
+        listOf(1, 2),
+    )
+
     println("== live AnimeDubHindi cards (2026-12-09) ==")
     // Real stamps from the site: the two rows used to be identical.
     expect(

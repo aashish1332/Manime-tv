@@ -442,6 +442,12 @@ class AnimeRepository(
     private suspend fun warmAdhCatalog() {
         if (adhCatalog.fresh(ADH_CATALOG_TTL_MS) != null) return
         if (catalogFetching) return
+        // PLAYBACK OWNS THE NETWORK. The full catalog is several megabytes of
+        // JSON; on a TV stick's wifi that is enough to drain the player's
+        // forward buffer mid-episode, which is the rare stall. The sweeps
+        // already park on this flag (BackgroundYield) — the catalog warm did
+        // not, so it could start while a video was playing.
+        me.desidubanime.tv.data.api.BackgroundYield.waitIfPaused()
         catalogFetching = true
         try {
             val posts = adh.allPosts()
@@ -527,6 +533,9 @@ class AnimeRepository(
                 // poster). It must never land while the viewer is clicking
                 // through the app — that is a visible hitch, not a refresh.
                 InteractionGate.awaitQuiet(RE_MERGE_QUIET_MS)
+                // A re-merge downloads the latest window again. Never while a
+                // video is playing: that bandwidth belongs to the stream.
+                me.desidubanime.tv.data.api.BackgroundYield.waitIfPaused()
                 runCatching { fetchHomeFeed(HomeSource.ADH) }
             }
         }
@@ -931,15 +940,24 @@ class AnimeRepository(
             all.map { it.copy(latestEpisodeAt = recencyStamp(it), publishedAt = releaseStamp(it)) }
         }
         all = withContext(mergeLane) { all.sortedWith(ALL_ORDER) }
+        // NEW RELEASES = the anime whose FIRST episode is the newest, i.e. the
+        // post date ([releaseStamp]). NEW EPISODES = the anime whose LAST
+        // episode is the newest, i.e. an update after the post date. Built in
+        // this order because the episode row must not repeat a release.
+        val releases = all.sortedWith(NEW_RELEASES_ORDER).take(NEW_RELEASES_COUNT)
         val feed = HomeFeed(
             // NEW EPISODES = an episode landed AFTER the anime was added. A
             // brand-new post (date and update stamp seconds apart) is a
-            // release, not an episode — see [HomeRows].
-            newEpisodes = all
-                .filter { HomeRows.gotNewEpisode(it.publishedAt, it.latestEpisodeAt) }
-                .sortedWith(NEW_EPISODES_ORDER)
-                .take(NEW_EPISODES_COUNT),
-            newReleases = all.sortedWith(NEW_RELEASES_ORDER).take(NEW_RELEASES_COUNT),
+            // release, not an episode — see [HomeRows]. A card that is in New
+            // Releases is dropped here: a new anime that also got a second
+            // episode the same day used to fill both rows.
+            newEpisodes = HomeRows.episodesWithoutReleases(
+                all.filter { HomeRows.gotNewEpisode(it.publishedAt, it.latestEpisodeAt) }
+                    .sortedWith(NEW_EPISODES_ORDER),
+                releases,
+                id = { it.id },
+            ).take(NEW_EPISODES_COUNT),
+            newReleases = releases,
             all = all,
         )
         adhFeedCache = Cached(System.currentTimeMillis(), feed)
@@ -997,13 +1015,19 @@ class AnimeRepository(
             all.map { it.copy(latestEpisodeAt = twStamp(it), publishedAt = twReleaseStamp(it)) }
         }
         all = withContext(mergeLane) { all.sortedWith(ALL_ORDER) }
+        // Same rule as the ADH page, on T4A's own stamps: releases by the
+        // first-episode date, episodes by the last-episode date, no card in
+        // both rows. T4A creates a post in the evening and adds its episodes
+        // hours later, so without this the two rows were the same list.
+        val releases = all.sortedWith(NEW_RELEASES_ORDER).take(NEW_RELEASES_COUNT)
         val feed = HomeFeed(
-            // Same rule as the ADH page, on T4A's own stamps.
-            newEpisodes = all
-                .filter { HomeRows.gotNewEpisode(it.publishedAt, it.latestEpisodeAt) }
-                .sortedWith(NEW_EPISODES_ORDER)
-                .take(NEW_EPISODES_COUNT),
-            newReleases = all.sortedWith(NEW_RELEASES_ORDER).take(NEW_RELEASES_COUNT),
+            newEpisodes = HomeRows.episodesWithoutReleases(
+                all.filter { HomeRows.gotNewEpisode(it.publishedAt, it.latestEpisodeAt) }
+                    .sortedWith(NEW_EPISODES_ORDER),
+                releases,
+                id = { it.id },
+            ).take(NEW_EPISODES_COUNT),
+            newReleases = releases,
             all = all,
         )
         twFeedCache = Cached(System.currentTimeMillis(), feed)

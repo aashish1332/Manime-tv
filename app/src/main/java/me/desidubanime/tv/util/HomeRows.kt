@@ -43,6 +43,27 @@ object HomeRows {
     }
 
     /**
+     * Drop from [episodes] every card that [releases] already shows.
+     *
+     * The rows answer two different questions: New Releases asks "which anime
+     * is new?" (its FIRST episode, the post date) and New Episodes asks "which
+     * anime got another episode?" (a later update). A card that is new AND got
+     * a second episode the same day answered both, so it filled both rows and
+     * the two rows read as one list. It stays in the release row: being new is
+     * the newer fact, and the episode row is for shows that were already there.
+     */
+    fun <T> episodesWithoutReleases(
+        episodes: List<T>,
+        releases: List<T>,
+        id: (T) -> Int,
+    ): List<T> {
+        if (episodes.isEmpty() || releases.isEmpty()) return episodes
+        val shown = HashSet<Int>(releases.size * 2)
+        for (r in releases) shown.add(id(r))
+        return episodes.filter { id(it) !in shown }
+    }
+
+    /**
      * Minutes since 1970-01-01T00:00 for a WordPress stamp
      * ("2026-12-09T17:53:06", no zone), or null when it does not parse.
      *
