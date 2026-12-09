@@ -1,0 +1,99 @@
+package me.desidubanime.tv.tools
+
+import me.desidubanime.tv.util.HomeRows
+
+/**
+ * Standalone check for [HomeRows] — the rule that keeps the New Episodes row
+ * and the New Releases row from being the same list. DEBUG SOURCE SET on
+ * purpose: it never ships in a release APK and needs no test dependency.
+ *
+ *   gradlew.bat --init-script tools/search_check/check.init.gradle :app:homeRowsCheck
+ *
+ * Exits non-zero when a check fails.
+ */
+
+private var checks = 0
+private var failures = 0
+
+private fun expect(name: String, actual: Any?, expected: Any?) {
+    checks++
+    val ok = actual == expected
+    if (!ok) failures++
+    println((if (ok) "  ok    " else "  FAIL  ") + name + if (ok) "" else "  -> got $actual, expected $expected")
+}
+
+fun main() {
+    println("== stamp parser ==")
+    expect("epoch", HomeRows.stampMinutes("1970-01-01T00:00:00"), 0L)
+    expect(
+        "one day apart is 1440 minutes",
+        HomeRows.stampMinutes("2026-12-09T17:53:00")?.minus(HomeRows.stampMinutes("2026-12-08T17:53:00") ?: 0L),
+        1_440L,
+    )
+    expect("zone suffix ignored", HomeRows.stampMinutes("2026-12-09T17:53:06+05:30"), HomeRows.stampMinutes("2026-12-09T17:53:06"))
+    expect("garbage", HomeRows.stampMinutes("not a date"), null)
+    expect("too short", HomeRows.stampMinutes("2026-12"), null)
+    expect("bad month", HomeRows.stampMinutes("2026-13-09T17:53:06"), null)
+
+    println("== new episode or new release ==")
+    // A post created and edited seconds later is ONE upload: a release.
+    expect(
+        "brand-new post (11s apart) is a release",
+        HomeRows.gotNewEpisode("2026-12-09T17:53:06", "2026-12-09T17:53:17"),
+        false,
+    )
+    expect(
+        "episode a week later",
+        HomeRows.gotNewEpisode("2026-11-01T20:00:00", "2026-11-08T20:00:00"),
+        true,
+    )
+    expect(
+        "exactly one hour later",
+        HomeRows.gotNewEpisode("2026-12-01T10:00:00", "2026-12-01T11:00:00"),
+        true,
+    )
+    expect(
+        "59 minutes later",
+        HomeRows.gotNewEpisode("2026-12-01T10:00:00", "2026-12-01T10:59:00"),
+        false,
+    )
+    // ToonWorld4All stamps can be EARLIER than the post date.
+    expect(
+        "update before the date",
+        HomeRows.gotNewEpisode("2026-12-09T20:00:57", "2026-12-09T19:57:57"),
+        false,
+    )
+    expect("no update stamp", HomeRows.gotNewEpisode("2026-12-01T10:00:00", ""), false)
+    expect("no date", HomeRows.gotNewEpisode("", "2026-12-01T10:00:00"), true)
+    expect("unreadable stamps, different", HomeRows.gotNewEpisode("garbage", "2026-12-01T10:00:00"), true)
+    expect("unreadable stamps, identical", HomeRows.gotNewEpisode("garbage", "garbage"), false)
+    expect("year boundary", HomeRows.gotNewEpisode("2025-12-31T23:30:00", "2026-01-01T00:30:00"), true)
+    expect("leap day", HomeRows.gotNewEpisode("2024-02-28T12:00:00", "2024-02-29T12:00:00"), true)
+
+    println("== live AnimeDubHindi cards (2026-12-09) ==")
+    // Real stamps from the site: the two rows used to be identical.
+    expect(
+        "The Detective is Already Dead S2 -> release only",
+        HomeRows.gotNewEpisode("2026-12-09T17:53:06", "2026-12-09T17:53:17"),
+        false,
+    )
+    expect(
+        "JoJo S6 (7h later) -> new episode",
+        HomeRows.gotNewEpisode("2026-12-04T13:55:37", "2026-12-04T21:18:20"),
+        true,
+    )
+    expect(
+        "Oggy S3-9 (4h later) -> new episode",
+        HomeRows.gotNewEpisode("2026-12-05T13:31:57", "2026-12-05T18:18:52"),
+        true,
+    )
+    expect(
+        "Overgeared (41h later) -> new episode",
+        HomeRows.gotNewEpisode("2026-11-29T20:23:26", "2026-12-01T13:31:19"),
+        true,
+    )
+
+    println()
+    println(if (failures == 0) "PASS — $checks checks" else "FAIL — $failures of $checks checks")
+    if (failures != 0) kotlin.system.exitProcess(1)
+}

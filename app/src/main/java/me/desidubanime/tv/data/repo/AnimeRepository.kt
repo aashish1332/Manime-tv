@@ -23,6 +23,7 @@ import me.desidubanime.tv.data.model.TwInfo
 import me.desidubanime.tv.data.settings.AppSettings
 import me.desidubanime.tv.scrape.AdhScraper
 import me.desidubanime.tv.scrape.ToonWorldScraper
+import me.desidubanime.tv.util.HomeRows
 import me.desidubanime.tv.util.SearchMatch
 import me.desidubanime.tv.util.Titles
 import kotlinx.coroutines.CompletableDeferred
@@ -931,7 +932,13 @@ class AnimeRepository(
         }
         all = withContext(mergeLane) { all.sortedWith(ALL_ORDER) }
         val feed = HomeFeed(
-            newEpisodes = all.sortedWith(NEW_EPISODES_ORDER).take(NEW_EPISODES_COUNT),
+            // NEW EPISODES = an episode landed AFTER the anime was added. A
+            // brand-new post (date and update stamp seconds apart) is a
+            // release, not an episode — see [HomeRows].
+            newEpisodes = all
+                .filter { HomeRows.gotNewEpisode(it.publishedAt, it.latestEpisodeAt) }
+                .sortedWith(NEW_EPISODES_ORDER)
+                .take(NEW_EPISODES_COUNT),
             newReleases = all.sortedWith(NEW_RELEASES_ORDER).take(NEW_RELEASES_COUNT),
             all = all,
         )
@@ -991,7 +998,11 @@ class AnimeRepository(
         }
         all = withContext(mergeLane) { all.sortedWith(ALL_ORDER) }
         val feed = HomeFeed(
-            newEpisodes = all.sortedWith(NEW_EPISODES_ORDER).take(NEW_EPISODES_COUNT),
+            // Same rule as the ADH page, on T4A's own stamps.
+            newEpisodes = all
+                .filter { HomeRows.gotNewEpisode(it.publishedAt, it.latestEpisodeAt) }
+                .sortedWith(NEW_EPISODES_ORDER)
+                .take(NEW_EPISODES_COUNT),
             newReleases = all.sortedWith(NEW_RELEASES_ORDER).take(NEW_RELEASES_COUNT),
             all = all,
         )

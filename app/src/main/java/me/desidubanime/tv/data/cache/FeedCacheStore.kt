@@ -177,7 +177,10 @@ class FeedCacheStore(context: Context) {
          * ids), which no live source can answer for any more. Version 3 split
          * the homes: the old file held ONE merged feed, and painting its
          * T4A-only cards onto the (now ADH-only) first page would be wrong.
+         * Version 4 changed what the rows MEAN: New Episodes now holds only
+         * the shows that gained an episode after they were added, so an older
+         * file's two identical rows must not be painted again.
          */
-        const val CACHE_VERSION = 3
+        const val CACHE_VERSION = 4
     }
 }

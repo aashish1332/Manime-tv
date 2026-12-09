@@ -1,10 +1,10 @@
-// Runs the standalone search check against the code the app actually compiles,
+// Runs the standalone checks against the code the app actually compiles,
 // without touching the project's build files or adding a test dependency:
 //
-//   gradlew.bat --init-script tools/search_check/check.init.gradle :app:searchCheck
+//   gradlew.bat --init-script tools/search_check/check.init.gradle :app:searchCheck :app:homeRowsCheck
 //
-// The check lives in the DEBUG source set, so it is compiled by
-// compileDebugKotlin (which this task depends on) and never ships in a release.
+// The checks live in the DEBUG source set, so they are compiled by
+// compileDebugKotlin (which these tasks depend on) and never ship in a release.
 
 allprojects { p ->
     p.plugins.withId('com.android.application') {
@@ -13,6 +13,13 @@ allprojects { p ->
             classpath = p.files(p.layout.buildDirectory.dir('tmp/kotlin-classes/debug')) +
                 p.configurations.getByName('debugRuntimeClasspath')
             mainClass = 'me.desidubanime.tv.tools.SearchMatchCheckKt'
+        }
+        // The New Episodes / New Releases split (util/HomeRows.kt).
+        p.tasks.register('homeRowsCheck', JavaExec) {
+            dependsOn p.tasks.named('compileDebugKotlin')
+            classpath = p.files(p.layout.buildDirectory.dir('tmp/kotlin-classes/debug')) +
+                p.configurations.getByName('debugRuntimeClasspath')
+            mainClass = 'me.desidubanime.tv.tools.HomeRowsCheckKt'
         }
     }
 }

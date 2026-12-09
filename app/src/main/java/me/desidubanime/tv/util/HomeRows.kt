@@ -1,0 +1,70 @@
+package me.desidubanime.tv.util
+
+/**
+ * The two home rows mean different things, so they must not be the same list.
+ *
+ * Both sites stamp a post with the date it was CREATED and the date it was last
+ * CHANGED. A brand-new post carries both stamps seconds apart — that is a new
+ * release. A post that got another episode later carries an update stamp well
+ * after its creation date — that is a new episode. Sorting both rows on "the
+ * newest stamp" made them the same list in the same order, which is what the
+ * viewer saw on both home pages.
+ */
+object HomeRows {
+
+    /**
+     * An update this long after the post date counts as a new episode.
+     *
+     * A post is created and then edited seconds later while its first episode
+     * links are added; that is still ONE upload. Measured on AnimeDubHindi
+     * (2026-12-09): 327 of 555 cards sit under one hour, and the cards that
+     * really gained an episode later sit at 2 hours and up.
+     */
+    const val NEW_EPISODE_MIN_GAP_MINUTES = 60L
+
+    /**
+     * True when [latestEpisodeAt] is at least [minGapMinutes] after
+     * [publishedAt] — an episode landed after the anime was added.
+     *
+     * Unreadable stamps keep the card unless the two stamps are identical: a
+     * format change can then only put a card back in the row, never empty it.
+     */
+    fun gotNewEpisode(
+        publishedAt: String,
+        latestEpisodeAt: String,
+        minGapMinutes: Long = NEW_EPISODE_MIN_GAP_MINUTES,
+    ): Boolean {
+        if (latestEpisodeAt.isBlank()) return false
+        if (publishedAt.isBlank()) return true
+        val added = stampMinutes(publishedAt)
+        val updated = stampMinutes(latestEpisodeAt)
+        if (added == null || updated == null) return latestEpisodeAt != publishedAt
+        return updated - added >= minGapMinutes
+    }
+
+    /**
+     * Minutes since 1970-01-01T00:00 for a WordPress stamp
+     * ("2026-12-09T17:53:06", no zone), or null when it does not parse.
+     *
+     * Hand-rolled on purpose: java.time needs API 26 and this app runs on
+     * API 21. Any trailing zone or fraction is ignored — both sites write the
+     * same shape, and the comparison only needs the two stamps to agree.
+     */
+    fun stampMinutes(s: String): Long? {
+        if (s.length < 16) return null
+        val year = s.substring(0, 4).toIntOrNull() ?: return null
+        val month = s.substring(5, 7).toIntOrNull() ?: return null
+        val day = s.substring(8, 10).toIntOrNull() ?: return null
+        val hour = s.substring(11, 13).toIntOrNull() ?: return null
+        val minute = s.substring(14, 16).toIntOrNull() ?: return null
+        if (month !in 1..12 || day !in 1..31 || hour !in 0..23 || minute !in 0..59) return null
+        // Days since the epoch (Howard Hinnant's days_from_civil).
+        val y = if (month <= 2) year - 1 else year
+        val era = (if (y >= 0) y else y - 399) / 400
+        val yearOfEra = y - era * 400
+        val dayOfYear = (153 * (month + (if (month > 2) -3 else 9)) + 2) / 5 + day - 1
+        val dayOfEra = yearOfEra * 365 + yearOfEra / 4 - yearOfEra / 100 + dayOfYear
+        val days = era.toLong() * 146_097L + dayOfEra - 719_468L
+        return days * 1_440L + hour * 60L + minute
+    }
+}
