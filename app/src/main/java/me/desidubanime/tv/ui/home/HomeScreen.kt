@@ -295,8 +295,8 @@ LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
 }
 
 /**
- * Left navigation rail: the two home pages (ADH / T4A), Refresh, then the
- * numbered pages of the home that is open, then Search and Settings. The
+ * Left navigation rail: the two home pages (ADH / T4A), Refresh, Search and
+ * Settings, then the numbered pages of the home that is open. The
  * refresh icon is replaced by a live spinner whenever a feed load is in
  * flight — cold start included.
  */
@@ -369,6 +369,15 @@ private fun Sidebar(
                 onClick = onRefresh,
             )
         }
+        // SEARCH AND SETTINGS SIT WITH THE ACTIONS, not under the page list.
+        // They used to be the last two entries of the rail, so on ADH (23 pages)
+        // or T4A (78) they were dozens of buttons down, effectively hidden.
+        item(key = "search") {
+            SidebarItem("Search", false, icon = Icons.Default.Search, onClick = onOpenSearch)
+        }
+        item(key = "settings") {
+            SidebarItem("Settings", false, icon = Icons.Default.Settings, onClick = onOpenSettings)
+        }
         // ONE PAGE LIST, FOR THE HOME THAT IS OPEN. The two sites upload on
         // completely different schedules, so the numbered pages always belong
         // to the selected home (ADH by default); a show on both still opens
@@ -382,12 +391,6 @@ private fun Sidebar(
             SidebarItem("Page $p", selected = selectedPage == p) {
                 onSelectPage(p)
             }
-        }
-        item(key = "search") {
-            SidebarItem("Search", false, icon = Icons.Default.Search, onClick = onOpenSearch)
-        }
-        item(key = "settings") {
-            SidebarItem("Settings", false, icon = Icons.Default.Settings, onClick = onOpenSettings)
         }
     }
 }

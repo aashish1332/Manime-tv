@@ -102,6 +102,31 @@ fun main() {
         listOf(1, 2),
     )
 
+    println("== one card, one row ==")
+    expect(
+        "brand-new post -> release",
+        HomeRows.rowOf("2026-12-12T19:31:13", "2026-12-12T19:31:25"),
+        HomeRows.Row.RELEASE,
+    )
+    // THE REGRESSION: the newest T4A upload of 2026-12-12, finished 5h after
+    // its post date, is an EPISODE. It used to sit in the release row and be
+    // cut from the episode row, so New Episodes lost its newest cards.
+    expect(
+        "newest T4A upload finished 5h later -> episode, not release",
+        HomeRows.rowOf("2026-12-12T15:30:23", "2026-12-12T20:37:20"),
+        HomeRows.Row.EPISODE,
+    )
+    expect(
+        "Devil's Crest (3h later) -> episode",
+        HomeRows.rowOf("2026-12-11T17:30:11", "2026-12-11T20:32:29"),
+        HomeRows.Row.EPISODE,
+    )
+    expect(
+        "The Apothecary Diaries S3 (4 min later) -> release",
+        HomeRows.rowOf("2026-12-11T21:00:47", "2026-12-11T21:04:40"),
+        HomeRows.Row.RELEASE,
+    )
+
     println("== live AnimeDubHindi cards (2026-12-09) ==")
     // Real stamps from the site: the two rows used to be identical.
     expect(

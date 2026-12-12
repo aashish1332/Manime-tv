@@ -409,7 +409,6 @@ class AnimeRepository(
      */
     fun invalidateAdhCaches() {
         invalidateFeed(HomeSource.ADH)
-        adhPageCatalog = null
         adhCatalog = null
         adhWindow = null
         adhByAnimeId.clear()
@@ -420,7 +419,6 @@ class AnimeRepository(
     /** ToonWorld4All domain changed — drop the TW catalog + merged feed. */
     fun invalidateTwCaches() {
         invalidateFeed(HomeSource.TW)
-        twPageCatalog = null
         twCatalog = null
         twWindow = null
         twByAnimeId.clear()
@@ -453,7 +451,6 @@ class AnimeRepository(
             val posts = adh.allPosts()
             if (posts.isNotEmpty()) {
                 adhCatalog = Cached(System.currentTimeMillis(), posts)
-                adhPageCatalog = null
                 invalidateFeed(HomeSource.ADH)
                 // Only if the ADH home has already landed. The catalog fetch
                 // itself now runs at process start, but the ~600-page slug
@@ -468,19 +465,16 @@ class AnimeRepository(
     }
 
     /**
-     * The FULL ToonWorld4All catalogue. Called only from the T4A home and its
-     * pages — never at process start — so the complete T4A library costs one
-     * set of requests the FIRST time the viewer opens that page, and nothing
-     * again until the catalogue is invalidated.
+     * The FULL ToonWorld4All catalogue. Called only from the T4A home — never at
+     * process start — so the complete T4A window costs one set of requests the
+     * FIRST time the viewer opens that page, and nothing again until the
+     * catalogue is invalidated.
      */
     private suspend fun warmTwCatalog() {
         if (twCatalog.fresh(ADH_CATALOG_TTL_MS) != null) return
         val posts = tw.allPosts()
         if (posts.isNotEmpty()) {
             twCatalog = Cached(System.currentTimeMillis(), posts)
-            // The page grid was built from whatever window was on hand; the
-            // next press uses the full catalogue.
-            twPageCatalog = null
         }
     }
 
@@ -663,9 +657,11 @@ class AnimeRepository(
     private fun <T> Cached<T>?.fresh(ttlMs: Long): T? =
         if (this != null && System.currentTimeMillis() - at < ttlMs) value else null
 
-    /** Per-source browse catalogs for the numbered pages (10-min TTL each). */
-    private var adhPageCatalog: Cached<List<Anime>>? = null
-    private var twPageCatalog: Cached<List<Anime>>? = null
+    /**
+     * The numbered library pages are ONE REST request each, straight from the
+     * site's own paging (see [libraryPage]) — there is no merged per-source
+     * browse catalogue to keep in memory any more.
+     */
 
     /**
      * ADH posts already in memory, for fusing T4A cards — NEVER a network
@@ -676,71 +672,70 @@ class AnimeRepository(
         adhCatalog?.value ?: adhWindow?.value ?: emptyList()
 
     /**
-     * THE ANIMEDUBHINDI LIBRARY — every card ADH carries, newest ADH update
-     * first. Browsing is per source now (the two sites upload on their own
-     * schedules), but a card that also exists on ToonWorld4All keeps BOTH
-     * source links when they are known, so opening it from here still lists
-     * both sites' servers.
+     * HOW MANY numbered pages one source's library has.
      *
-     * Sidebar data, not click-critical — everything runs on the bulk lane,
-     * which yields to clicks at InteractionGate. Nothing here fetches T4A.
+     * Read from the SITE (WordPress's `X-WP-Total`), never from the cards that
+     * happen to be in memory: the old count divided whatever merged catalogue
+     * existed at that moment, so AnimeDubHindi — 673 posts — showed only 3 pages
+     * until the full catalogue had been downloaded, and T4A's 2300+ posts were
+     * cut off at the 8-page catalogue cap.
+     *
+     * 0 means "unknown" (offline / challenged); the caller keeps its estimate.
      */
-    private suspend fun adhLibrary(): List<Anime> = withContext(Dispatchers.IO) {
-        adhPageCatalog.fresh(ADH_CATALOG_TTL_MS)?.let { return@withContext it }
-        coroutineScope {
-            val posts = runCatching { adhPostsForMerge(Network.bulk) }.getOrDefault(emptyList())
-            var cards = withContext(mergeLane) { mergeAdhFirst(posts, Network.bulk) }
-            // Same duplicate collapsing as the home feed — browsing the catalog
-            // pages must not show the same anime as two or three cards either.
-            cards = withContext(mergeLane) { attachKnownSources(collapseDuplicates(cards)) }
-            cards = pruneEmpty(cards)
-                .filter { it.adhPostId != null }
-                .sortedWith(compareByDescending<Anime> { recencyStamp(it) }.thenBy { it.id })
-            if (cards.isNotEmpty()) {
-                adhPageCatalog = Cached(System.currentTimeMillis(), cards)
-            }
-            cards
-        }
+    suspend fun libraryPages(source: HomeSource): Int = withContext(Dispatchers.IO) {
+        val total = runCatching {
+            if (source == HomeSource.TW) tw.postCount() else adh.postCount()
+        }.getOrDefault(0)
+        if (total <= 0) 0 else ((total + PAGE_SIZE - 1) / PAGE_SIZE).coerceAtLeast(1)
     }
 
     /**
-     * THE TOONWORLD4ALL LIBRARY, newest T4A upload first — built from the T4A
-     * catalogue only (fetched when the viewer opens the T4A home or its
-     * pages), fused with whatever ADH posts are already in memory.
+     * PAGE [page] (1+) of one source's library, newest update first.
+     *
+     * ONE request: the site's own post paging at [PAGE_SIZE] posts per page.
+     * The old version built the entire merged catalogue (600 ADH posts, or 800
+     * of T4A's 2300) before it could draw page 1, which is both slow and — when
+     * it ran before the catalogue was complete — simply wrong. Cards keep the
+     * same construction as the home feed (duplicates collapsed, known sources
+     * attached, proven-empty titles dropped), and a card that also exists on the
+     * other site keeps both source links when they are already known.
      */
-    private suspend fun twLibrary(): List<Anime> = withContext(Dispatchers.IO) {
-        twPageCatalog.fresh(ADH_CATALOG_TTL_MS)?.let { return@withContext it }
-        coroutineScope {
-            runCatching { warmTwCatalog() }
-            val posts = runCatching { twPostsForMerge(Network.bulk) }.getOrDefault(emptyList())
-            val adhCards = withContext(mergeLane) { mergeAdhFirst(knownAdhPosts(), Network.bulk) }
-            var cards = withContext(mergeLane) { mergeTw(adhCards, posts) }
-            cards = withContext(mergeLane) { attachKnownSources(collapseDuplicates(cards)) }
-            cards = pruneEmpty(cards)
-                .filter { it.twPostId != null }
-                .sortedWith(compareByDescending<Anime> { twStamp(it) }.thenBy { it.id })
-            if (cards.isNotEmpty()) {
-                twPageCatalog = Cached(System.currentTimeMillis(), cards)
-            }
-            cards
+    suspend fun libraryPage(source: HomeSource, page: Int): List<Anime> = withContext(Dispatchers.IO) {
+        if (page < 1) return@withContext emptyList()
+        if (source == HomeSource.TW) twLibraryPage(page) else adhLibraryPage(page)
+    }
+
+    /** ADH's page [page] of its own post paging, as cards. */
+    private suspend fun adhLibraryPage(page: Int): List<Anime> {
+        val posts = runCatching { adh.postsPage(page, PAGE_SIZE) }.getOrDefault(emptyList())
+        if (posts.isEmpty()) return emptyList()
+        var cards = withContext(mergeLane) { mergeAdhFirst(posts, Network.bulk) }
+        cards = withContext(mergeLane) { attachKnownSources(collapseDuplicates(cards)) }
+        cards = pruneEmpty(cards).filter { it.adhPostId != null }
+        cards = withContext(mergeLane) {
+            cards.map { it.copy(latestEpisodeAt = recencyStamp(it), publishedAt = releaseStamp(it)) }
+        }
+        return withContext(mergeLane) {
+            cards.sortedWith(compareByDescending<Anime> { it.latestEpisodeAt }.thenBy { it.id })
         }
     }
 
-    /** Sidebar page count for one source's library. */
-    suspend fun libraryPages(source: HomeSource): Int = pagesOf(library(source))
-
-    /** Page N (1+) of one source's library. */
-    suspend fun libraryPage(source: HomeSource, page: Int): List<Anime> =
-        pageOf(library(source), page)
-
-    private suspend fun library(source: HomeSource): List<Anime> =
-        if (source == HomeSource.TW) twLibrary() else adhLibrary()
-
-    private fun pagesOf(list: List<Anime>): Int =
-        ((list.size + PAGE_SIZE - 1) / PAGE_SIZE).coerceAtLeast(1)
-
-    private fun pageOf(list: List<Anime>, page: Int): List<Anime> =
-        list.drop((page - 1) * PAGE_SIZE).take(PAGE_SIZE)
+    /** T4A's page [page] of its own post paging, as cards. */
+    private suspend fun twLibraryPage(page: Int): List<Anime> {
+        val posts = runCatching { tw.postsPage(page, PAGE_SIZE) }.getOrDefault(emptyList())
+        if (posts.isEmpty()) return emptyList()
+        var cards = withContext(mergeLane) {
+            mergeTw(mergeAdhFirst(knownAdhPosts(), Network.bulk), posts)
+        }
+        cards = withContext(mergeLane) { attachKnownSources(collapseDuplicates(cards)) }
+        cards = pruneEmpty(cards).filter { it.twPostId != null }
+        cards = withContext(mergeLane) {
+            cards.map { it.copy(latestEpisodeAt = twStamp(it), publishedAt = twReleaseStamp(it)) }
+        }
+        return withContext(mergeLane) {
+            cards.sortedWith(compareByDescending<Anime> { it.latestEpisodeAt }.thenBy { it.id })
+        }
+    }
 
     /** T4A's own newest-update stamp — the order T4A's home and library use. */
     private fun twStamp(a: Anime): String =
@@ -940,24 +935,11 @@ class AnimeRepository(
             all.map { it.copy(latestEpisodeAt = recencyStamp(it), publishedAt = releaseStamp(it)) }
         }
         all = withContext(mergeLane) { all.sortedWith(ALL_ORDER) }
-        // NEW RELEASES = the anime whose FIRST episode is the newest, i.e. the
-        // post date ([releaseStamp]). NEW EPISODES = the anime whose LAST
-        // episode is the newest, i.e. an update after the post date. Built in
-        // this order because the episode row must not repeat a release.
-        val releases = all.sortedWith(NEW_RELEASES_ORDER).take(NEW_RELEASES_COUNT)
+        // Each card goes to exactly ONE row (see [buildRows]).
+        val rows = buildRows(all)
         val feed = HomeFeed(
-            // NEW EPISODES = an episode landed AFTER the anime was added. A
-            // brand-new post (date and update stamp seconds apart) is a
-            // release, not an episode — see [HomeRows]. A card that is in New
-            // Releases is dropped here: a new anime that also got a second
-            // episode the same day used to fill both rows.
-            newEpisodes = HomeRows.episodesWithoutReleases(
-                all.filter { HomeRows.gotNewEpisode(it.publishedAt, it.latestEpisodeAt) }
-                    .sortedWith(NEW_EPISODES_ORDER),
-                releases,
-                id = { it.id },
-            ).take(NEW_EPISODES_COUNT),
-            newReleases = releases,
+            newEpisodes = rows.episodes,
+            newReleases = rows.releases,
             all = all,
         )
         adhFeedCache = Cached(System.currentTimeMillis(), feed)
@@ -1015,25 +997,49 @@ class AnimeRepository(
             all.map { it.copy(latestEpisodeAt = twStamp(it), publishedAt = twReleaseStamp(it)) }
         }
         all = withContext(mergeLane) { all.sortedWith(ALL_ORDER) }
-        // Same rule as the ADH page, on T4A's own stamps: releases by the
-        // first-episode date, episodes by the last-episode date, no card in
-        // both rows. T4A creates a post in the evening and adds its episodes
-        // hours later, so without this the two rows were the same list.
-        val releases = all.sortedWith(NEW_RELEASES_ORDER).take(NEW_RELEASES_COUNT)
+        // Same rule as the ADH page, on T4A's own stamps — see [buildRows].
+        val rows = buildRows(all)
         val feed = HomeFeed(
-            newEpisodes = HomeRows.episodesWithoutReleases(
-                all.filter { HomeRows.gotNewEpisode(it.publishedAt, it.latestEpisodeAt) }
-                    .sortedWith(NEW_EPISODES_ORDER),
-                releases,
-                id = { it.id },
-            ).take(NEW_EPISODES_COUNT),
-            newReleases = releases,
+            newEpisodes = rows.episodes,
+            newReleases = rows.releases,
             all = all,
         )
         twFeedCache = Cached(System.currentTimeMillis(), feed)
         bgScope.launch { runCatching { verifyEmptyCards(feed.all) } }
         bgScope.launch { runCatching { feedStore?.save(HomeSource.TW, feed) } }
         feed
+    }
+
+    /** The two home rows of one page, already ordered and capped. */
+    private class HomeRowsSplit(val releases: List<Anime>, val episodes: List<Anime>)
+
+    /**
+     * Split one page's cards into its two rows.
+     *
+     * NEW RELEASES = anime whose FIRST episode is the newest fact about them
+     * (the post date, [releaseStamp]) — sorted by that date, newest first.
+     * NEW EPISODES = anime that gained an episode AFTER they were added —
+     * sorted by that later stamp, newest first.
+     *
+     * A card can only pass one of the two tests ([HomeRows.rowOf]), so the rows
+     * never repeat a card, and no card is ever dropped from the episode row just
+     * because its post date is recent. The old code took the newest post dates
+     * as "releases" and then deleted those ids from the episode row, which is
+     * what removed the newest episode uploads of ToonWorld4All from New
+     * Episodes.
+     */
+    private fun buildRows(all: List<Anime>): HomeRowsSplit {
+        val releases = all
+            .filter { HomeRows.rowOf(it.publishedAt, it.latestEpisodeAt) == HomeRows.Row.RELEASE }
+            .sortedWith(NEW_RELEASES_ORDER)
+            .take(NEW_RELEASES_COUNT)
+        val episodes = HomeRows.episodesWithoutReleases(
+            all.filter { HomeRows.rowOf(it.publishedAt, it.latestEpisodeAt) == HomeRows.Row.EPISODE }
+                .sortedWith(NEW_EPISODES_ORDER),
+            releases,
+            id = { it.id },
+        ).take(NEW_EPISODES_COUNT)
+        return HomeRowsSplit(releases = releases, episodes = episodes)
     }
 
     /**

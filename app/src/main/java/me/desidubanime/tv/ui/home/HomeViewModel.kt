@@ -110,11 +110,15 @@ class HomeViewModel : ViewModel() {
      */
     fun selectHome(source: HomeSource) {
         cancelRefresh()
-        val changed = _homeSource.value != source
         _homeSource.value = source
-        if (changed) {
+        // ALWAYS back to the home page, not only when the source changes.
+        // Before this, pressing ADH (or T4A) while one of its numbered pages was
+        // open did nothing at all: the source was already that one, so the page
+        // stayed on screen and the button read as dead.
+        if (_selectedPage.value != 0) {
             _selectedPage.value = 0
             pageJob?.cancel()
+            pageJob = null
         }
         when (source) {
             HomeSource.ADH -> if (adhState.value !is UiState.Success) ensureAdh()
@@ -140,13 +144,17 @@ class HomeViewModel : ViewModel() {
             // own — do it once per source, never at app start.
             val known = if (source == HomeSource.TW) twCountKnown else adhCountKnown
             if (!known) {
-                runCatching { repo.libraryPages(source) }.onSuccess { n ->
-                    if (source == HomeSource.TW) {
-                        _twPages.value = n
-                        twCountKnown = true
-                    } else {
-                        _adhPages.value = n
-                        adhCountKnown = true
+                // 0 = the site did not answer: keep the estimate and try again
+                // on the next press, instead of freezing a wrong count.
+                runCatching { repo.libraryPages(source) }.getOrDefault(0).let { n ->
+                    if (n > 0) {
+                        if (source == HomeSource.TW) {
+                            _twPages.value = n
+                            twCountKnown = true
+                        } else {
+                            _adhPages.value = n
+                            adhCountKnown = true
+                        }
                     }
                 }
             }

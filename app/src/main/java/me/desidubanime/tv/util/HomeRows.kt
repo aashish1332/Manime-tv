@@ -42,8 +42,37 @@ object HomeRows {
         return updated - added >= minGapMinutes
     }
 
+    /** Which of the two home rows a card belongs to. */
+    enum class Row { RELEASE, EPISODE }
+
+    /**
+     * The row a card belongs to: ONE card, ONE row.
+     *
+     * Releases hold the anime whose FIRST upload is the newest fact about them
+     * (nothing was added after the post went up). Episodes hold the anime that
+     * gained an episode after they were added. The rows are disjoint by
+     * CONSTRUCTION, so nothing has to be removed afterwards.
+     *
+     * That removal was the last bug: the two rows used to be "the newest cards
+     * by post date" and "the newest cards by update date, minus the first row".
+     * On ToonWorld4All a post is created in the afternoon and finished in the
+     * evening, so the newest episode uploads (Love Unseen, Devil's Crest, The
+     * Exiled Heavy Knight, The Ramparts of Ice, Dragon Ball Super: Beerus, The
+     * Laid-Off Mage) were also the newest post dates — they filled the release
+     * row and were then dropped from New Episodes, which emptied the TOP of
+     * that row instead of its bottom.
+     */
+    fun rowOf(
+        publishedAt: String,
+        latestEpisodeAt: String,
+        minGapMinutes: Long = NEW_EPISODE_MIN_GAP_MINUTES,
+    ): Row = if (gotNewEpisode(publishedAt, latestEpisodeAt, minGapMinutes)) Row.EPISODE else Row.RELEASE
+
     /**
      * Drop from [episodes] every card that [releases] already shows.
+     *
+     * Kept as a guard: [rowOf] already keeps the rows apart, and this makes sure
+     * a future change to the rule cannot put one card in both rows.
      *
      * The rows answer two different questions: New Releases asks "which anime
      * is new?" (its FIRST episode, the post date) and New Episodes asks "which

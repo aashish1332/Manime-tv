@@ -183,7 +183,11 @@ class FeedCacheStore(context: Context) {
          * Version 5 made the rows disjoint: a card that is in New Releases is
          * no longer repeated in New Episodes, so a version-4 file's overlapping
          * rows must not be painted again either.
+         * Version 6 assigns every card to ONE row by its own stamps: the
+         * version-5 build cut the newest episode uploads out of New Episodes
+         * because they were also the newest post dates, and those rows must not
+         * come back from disk.
          */
-        const val CACHE_VERSION = 5
+        const val CACHE_VERSION = 6
     }
 }

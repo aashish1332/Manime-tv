@@ -51,6 +51,37 @@ class AdhScraper(private val settings: AppSettings) {
         return out
     }
 
+    /**
+     * ONE page of ADH's own post paging (30 posts per page by default). The
+     * numbered library pages use this instead of a full-catalogue download:
+     * the site already knows its own page boundaries, and a TV stick should not
+     * pull ~2 MB of JSON per page of a 670-post library.
+     */
+    suspend fun postsPage(page: Int, perPage: Int, client: OkHttpClient = Network.bulk): List<AdhInfo> =
+        fetchPosts("/wp-json/wp/v2/posts?per_page=$perPage&page=$page&orderby=modified&order=desc&_embed=1", client)
+
+    /**
+     * HOW MANY posts ADH has, from WordPress's own `X-WP-Total` header.
+     *
+     * The library page count used to be derived from whatever cards happened to
+     * be in memory — an early press therefore showed 3 pages for a 670-post
+     * site. The site's own total is the only honest answer. 0 = unknown (the
+     * caller keeps its estimate).
+     */
+    suspend fun postCount(): Int = try {
+        val req = Request.Builder()
+            .url(settings.adhBase() + "/wp-json/wp/v2/posts?per_page=1&_fields=id")
+            .cacheControl(okhttp3.CacheControl.FORCE_NETWORK)
+            .header("User-Agent", Api.USER_AGENT)
+            .header("Accept", "application/json")
+            .build()
+        Network.bulk.newCall(req).execute().use { resp ->
+            if (resp.isSuccessful) resp.header("X-WP-Total")?.toIntOrNull() ?: 0 else 0
+        }
+    } catch (e: Exception) {
+        0
+    }
+
     suspend fun search(query: String): List<AdhInfo> =
         fetchPosts("/wp-json/wp/v2/posts?search=${java.net.URLEncoder.encode(query, "UTF-8")}&per_page=20&_embed=1")
 
