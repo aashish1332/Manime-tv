@@ -127,6 +127,17 @@ fun main() {
         HomeRows.Row.RELEASE,
     )
 
+    println("== an episode must actually be new ==")
+    // A fixed "now": 2026-12-12T00:00:00.
+    val now = HomeRows.stampMinutes("2026-12-12T00:00:00") ?: 0L
+    expect("episode added 7 days ago", HomeRows.isRecent("2026-12-05T18:18:52", now), true)
+    expect("episode added 29 days ago", HomeRows.isRecent("2026-11-13T23:31:24", now), true)
+    expect("episode added 31 days ago", HomeRows.isRecent("2026-11-11T18:45:11", now), false)
+    // The real junk that padded the row: a 2024 post edited in late 2026.
+    expect("2-year-old pack re-upload", HomeRows.isRecent("2026-11-11T18:45:11", now), false)
+    expect("unreadable stamp keeps the card", HomeRows.isRecent("garbage", now), true)
+    expect("stamp ahead of the device clock", HomeRows.isRecent("2026-12-20T10:00:00", now), true)
+
     println("== live AnimeDubHindi cards (2026-12-09) ==")
     // Real stamps from the site: the two rows used to be identical.
     expect(

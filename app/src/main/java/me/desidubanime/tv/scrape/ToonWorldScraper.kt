@@ -56,7 +56,7 @@ class ToonWorldScraper(private val settings: AppSettings) {
      * [AdhScraper.postsPage]. T4A carries 2300+ posts, so downloading the whole
      * catalogue just to browse one page was never an option.
      */
-    suspend fun postsPage(page: Int, perPage: Int, client: OkHttpClient = Network.bulk): List<TwInfo> =
+    suspend fun postsPage(page: Int, perPage: Int, client: OkHttpClient = Network.feed): List<TwInfo> =
         fetchPosts("/wp-json/wp/v2/posts?per_page=$perPage&page=$page&orderby=modified&order=desc&_embed=1", client)
 
     /**
@@ -70,7 +70,8 @@ class ToonWorldScraper(private val settings: AppSettings) {
             .header("User-Agent", Api.USER_AGENT)
             .header("Accept", "application/json")
             .build()
-        Network.bulk.newCall(req).execute().use { resp ->
+        // The feed lane, not the bulk lane — see [AdhScraper.postCount].
+        Network.feed.newCall(req).execute().use { resp ->
             if (resp.isSuccessful) resp.header("X-WP-Total")?.toIntOrNull() ?: 0 else 0
         }
     } catch (e: Exception) {

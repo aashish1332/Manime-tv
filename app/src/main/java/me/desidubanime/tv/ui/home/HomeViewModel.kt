@@ -124,7 +124,45 @@ class HomeViewModel : ViewModel() {
             HomeSource.ADH -> if (adhState.value !is UiState.Success) ensureAdh()
             HomeSource.TW -> if (twState.value !is UiState.Success) ensureTw()
         }
+        ensurePageCount(source)
     }
+
+    /**
+     * Fill the rail's page count for [source] ONCE per session, from the site.
+     *
+     * The rail shows a guess (20) until the real count is known, so without this
+     * the T4A rail read "Page 1…20" until the viewer happened to press a page.
+     * One tiny request (per_page=1, header only, bulk lane) makes the list right
+     * as soon as the home is open. A failed call keeps the guess and is retried
+     * on the next press or visit.
+     */
+    private fun ensurePageCount(source: HomeSource) {
+        val known = if (source == HomeSource.TW) twCountKnown else adhCountKnown
+        if (known || !counting.add(source)) return
+        viewModelScope.launch {
+            try {
+                applyPageCount(source, runCatching { repo.libraryPages(source) }.getOrDefault(0))
+            } finally {
+                counting.remove(source)
+            }
+        }
+    }
+
+    /** Apply a fetched page count; 0 (unknown) leaves the current value alone. */
+    private fun applyPageCount(source: HomeSource, pages: Int) {
+        if (pages <= 0) return
+        if (source == HomeSource.TW) {
+            _twPages.value = pages
+            twCountKnown = true
+        } else {
+            _adhPages.value = pages
+            adhCountKnown = true
+        }
+    }
+
+    /** Sources whose page count is being fetched right now. */
+    private val counting: MutableSet<HomeSource> =
+        java.util.Collections.synchronizedSet(HashSet<HomeSource>())
 
     /**
      * Open page [page] (1+) of the library of the selected home; 0 goes back to
@@ -140,23 +178,13 @@ class HomeViewModel : ViewModel() {
         _pageAnime.value = UiState.Loading
         pageJob?.cancel()
         pageJob = viewModelScope.launch {
-            // The real page count needs the catalogue, which is a fetch of its
-            // own — do it once per source, never at app start.
+            // Normally [ensurePageCount] already asked. Ask here too when it
+            // could not (offline at the time), so the rail still fills in.
             val known = if (source == HomeSource.TW) twCountKnown else adhCountKnown
             if (!known) {
                 // 0 = the site did not answer: keep the estimate and try again
                 // on the next press, instead of freezing a wrong count.
-                runCatching { repo.libraryPages(source) }.getOrDefault(0).let { n ->
-                    if (n > 0) {
-                        if (source == HomeSource.TW) {
-                            _twPages.value = n
-                            twCountKnown = true
-                        } else {
-                            _adhPages.value = n
-                            adhCountKnown = true
-                        }
-                    }
-                }
+                applyPageCount(source, runCatching { repo.libraryPages(source) }.getOrDefault(0))
             }
             val list = runCatching { repo.libraryPage(source, page) }.getOrDefault(emptyList())
             // The viewer may have moved on (another page, another home) while
@@ -179,9 +207,10 @@ class HomeViewModel : ViewModel() {
 
     init {
         load(HomeSource.ADH)
-        // Don't fetch the page counts at app start — that triggers catalogue
-        // requests. The default estimate is fine; the real count is fetched
-        // lazily on the first page press.
+        // ONE tiny request for the ADH page count so the rail is right when it
+        // is first seen. This is not the old catalogue fetch that stalled cold
+        // start: it asks for a single post and reads only the total header.
+        ensurePageCount(HomeSource.ADH)
     }
 
     /**

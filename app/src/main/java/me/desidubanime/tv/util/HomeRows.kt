@@ -46,6 +46,34 @@ object HomeRows {
     enum class Row { RELEASE, EPISODE }
 
     /**
+     * How old an episode upload may be and still count as "new".
+     *
+     * A site bumps a post for ANY edit, including a re-upload of a pack that
+     * went up years ago (measured live on AnimeDubHindi: Villainess Level 99,
+     * posted 2024-04-17 and edited 2026-11-11, and Naruto S01-09, edited two
+     * years after its post). Without a limit those old packs padded the row to
+     * 20 cards, so "New Episodes" showed anime that were not new at all.
+     */
+    const val NEW_EPISODE_MAX_AGE_DAYS = 30L
+
+    /**
+     * True when [stamp] is at most [maxAgeDays] before [nowMinutes] (device
+     * minutes since the epoch, the same unit as [stampMinutes]).
+     *
+     * An unreadable stamp keeps the card: a format change may only add a card
+     * to the row, never empty it. A stamp in the future (a site clock ahead of
+     * the device) also keeps it.
+     */
+    fun isRecent(
+        stamp: String,
+        nowMinutes: Long,
+        maxAgeDays: Long = NEW_EPISODE_MAX_AGE_DAYS,
+    ): Boolean {
+        val at = stampMinutes(stamp) ?: return true
+        return nowMinutes - at <= maxAgeDays * 1_440L
+    }
+
+    /**
      * The row a card belongs to: ONE card, ONE row.
      *
      * Releases hold the anime whose FIRST upload is the newest fact about them

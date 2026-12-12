@@ -57,7 +57,7 @@ class AdhScraper(private val settings: AppSettings) {
      * the site already knows its own page boundaries, and a TV stick should not
      * pull ~2 MB of JSON per page of a 670-post library.
      */
-    suspend fun postsPage(page: Int, perPage: Int, client: OkHttpClient = Network.bulk): List<AdhInfo> =
+    suspend fun postsPage(page: Int, perPage: Int, client: OkHttpClient = Network.feed): List<AdhInfo> =
         fetchPosts("/wp-json/wp/v2/posts?per_page=$perPage&page=$page&orderby=modified&order=desc&_embed=1", client)
 
     /**
@@ -75,7 +75,9 @@ class AdhScraper(private val settings: AppSettings) {
             .header("User-Agent", Api.USER_AGENT)
             .header("Accept", "application/json")
             .build()
-        Network.bulk.newCall(req).execute().use { resp ->
+        // The feed lane, not the bulk lane: this answers while the viewer is
+        // looking at the rail, and bulk parks for the whole feed build.
+        Network.feed.newCall(req).execute().use { resp ->
             if (resp.isSuccessful) resp.header("X-WP-Total")?.toIntOrNull() ?: 0 else 0
         }
     } catch (e: Exception) {

@@ -409,6 +409,7 @@ class AnimeRepository(
      */
     fun invalidateAdhCaches() {
         invalidateFeed(HomeSource.ADH)
+        libraryPageCache.clear()
         adhCatalog = null
         adhWindow = null
         adhByAnimeId.clear()
@@ -419,6 +420,7 @@ class AnimeRepository(
     /** ToonWorld4All domain changed — drop the TW catalog + merged feed. */
     fun invalidateTwCaches() {
         invalidateFeed(HomeSource.TW)
+        libraryPageCache.clear()
         twCatalog = null
         twWindow = null
         twByAnimeId.clear()
@@ -657,11 +659,9 @@ class AnimeRepository(
     private fun <T> Cached<T>?.fresh(ttlMs: Long): T? =
         if (this != null && System.currentTimeMillis() - at < ttlMs) value else null
 
-    /**
-     * The numbered library pages are ONE REST request each, straight from the
-     * site's own paging (see [libraryPage]) — there is no merged per-source
-     * browse catalogue to keep in memory any more.
-     */
+    // The numbered library pages are ONE REST request each, straight from the
+    // site's own paging (see [libraryPage]) — there is no merged per-source
+    // browse catalogue to keep in memory any more.
 
     /**
      * ADH posts already in memory, for fusing T4A cards — NEVER a network
@@ -702,8 +702,19 @@ class AnimeRepository(
      */
     suspend fun libraryPage(source: HomeSource, page: Int): List<Anime> = withContext(Dispatchers.IO) {
         if (page < 1) return@withContext emptyList()
-        if (source == HomeSource.TW) twLibraryPage(page) else adhLibraryPage(page)
+        // A page of T4A posts is a few megabytes. Flipping back to a page you
+        // just looked at must not download it again.
+        val key = "${source.name}:$page"
+        libraryPageCache[key]?.fresh(ADH_CATALOG_TTL_MS)?.let { return@withContext it }
+        val cards = if (source == HomeSource.TW) twLibraryPage(page) else adhLibraryPage(page)
+        if (cards.isNotEmpty()) {
+            libraryPageCache[key] = Cached(System.currentTimeMillis(), cards)
+        }
+        cards
     }
+
+    /** Recently opened numbered pages, so paging back costs no request. */
+    private val libraryPageCache = LruMap<String, Cached<List<Anime>>>(LIBRARY_PAGE_CACHE_ENTRIES)
 
     /** ADH's page [page] of its own post paging, as cards. */
     private suspend fun adhLibraryPage(page: Int): List<Anime> {
@@ -1027,14 +1038,21 @@ class AnimeRepository(
      * as "releases" and then deleted those ids from the episode row, which is
      * what removed the newest episode uploads of ToonWorld4All from New
      * Episodes.
+     *
+     * The episode row is also limited to uploads from the last
+     * [HomeRows.NEW_EPISODE_MAX_AGE_DAYS] days: a site bumps a post for any
+     * edit, so without the limit the row padded itself with packs re-uploaded
+     * years after they were posted.
      */
     private fun buildRows(all: List<Anime>): HomeRowsSplit {
+        val nowMinutes = System.currentTimeMillis() / 60_000L
         val releases = all
             .filter { HomeRows.rowOf(it.publishedAt, it.latestEpisodeAt) == HomeRows.Row.RELEASE }
             .sortedWith(NEW_RELEASES_ORDER)
             .take(NEW_RELEASES_COUNT)
         val episodes = HomeRows.episodesWithoutReleases(
             all.filter { HomeRows.rowOf(it.publishedAt, it.latestEpisodeAt) == HomeRows.Row.EPISODE }
+                .filter { HomeRows.isRecent(it.latestEpisodeAt, nowMinutes) }
                 .sortedWith(NEW_EPISODES_ORDER),
             releases,
             id = { it.id },
@@ -1930,6 +1948,7 @@ class AnimeRepository(
 
         const val NEW_RELEASES_COUNT = 12
         const val PAGE_SIZE = 30                   // sidebar catalog cards per page
+        const val LIBRARY_PAGE_CACHE_ENTRIES = 6    // recently opened pages kept in memory
         const val NEW_EPISODES_COUNT = 20
         const val FEED_TTL_MS = 60_000L            // home refreshes at most once a minute
         /** How long a probe's latest-100 window is reused by the rebuild it triggered. */
