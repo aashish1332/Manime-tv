@@ -21,5 +21,14 @@ allprojects { p ->
                 p.configurations.getByName('debugRuntimeClasspath')
             mainClass = 'me.desidubanime.tv.tools.HomeRowsCheckKt'
         }
+        // The SAME rule over a capture of the live sites (tools/probe/live_posts.json).
+        // Runs from the repo root so the fixture path resolves.
+        p.tasks.register('rowsLiveCheck', JavaExec) {
+            dependsOn p.tasks.named('compileDebugKotlin')
+            classpath = p.files(p.layout.buildDirectory.dir('tmp/kotlin-classes/debug')) +
+                p.configurations.getByName('debugRuntimeClasspath')
+            mainClass = 'me.desidubanime.tv.tools.RowsLiveCheckKt'
+            workingDir = p.rootProject.projectDir
+        }
     }
 }

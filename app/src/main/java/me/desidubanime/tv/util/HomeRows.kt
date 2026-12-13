@@ -111,6 +111,51 @@ object HomeRows {
         minGapMinutes: Long = NEW_EPISODE_MIN_GAP_MINUTES,
     ): Row = if (gotNewEpisode(publishedAt, latestEpisodeAt, minGapMinutes)) Row.EPISODE else Row.RELEASE
 
+    /** One page's two rows, already ordered and capped. */
+    data class Split<T>(val releases: List<T>, val episodes: List<T>)
+
+    /**
+     * Split one page into its two rows — THE production rule.
+     *
+     * The repository calls this, and so does the live check, so the check can
+     * never drift from what the app paints: one function, one answer.
+     *
+     * New Releases: [releaseCount] cards, newest post date first.
+     * New Episodes: [episodeCount] cards, newest episode first, only uploads
+     * from the last [maxAgeDays] days, never a card the release row shows.
+     */
+    fun <T> split(
+        all: List<T>,
+        id: (T) -> Int,
+        publishedAt: (T) -> String,
+        latestEpisodeAt: (T) -> String,
+        nowMinutes: Long,
+        releaseCount: Int,
+        episodeCount: Int,
+        maxAgeDays: Long = NEW_EPISODE_MAX_AGE_DAYS,
+    ): Split<T> {
+        val releases = all
+            .filter { rowOf(publishedAt(it), latestEpisodeAt(it)) == Row.RELEASE }
+            .sortedWith(
+                compareByDescending<T> { publishedAt(it) }
+                    .thenByDescending { latestEpisodeAt(it) }
+                    .thenBy { id(it) },
+            )
+            .take(releaseCount)
+        val episodes = episodesWithoutReleases(
+            all.filter { rowOf(publishedAt(it), latestEpisodeAt(it)) == Row.EPISODE }
+                .filter { isRecent(latestEpisodeAt(it), nowMinutes, maxAgeDays) }
+                .sortedWith(
+                    compareByDescending<T> { latestEpisodeAt(it) }
+                        .thenByDescending { publishedAt(it) }
+                        .thenBy { id(it) },
+                ),
+            releases,
+            id = id,
+        ).take(episodeCount)
+        return Split(releases = releases, episodes = episodes)
+    }
+
     /**
      * Drop from [episodes] every card that [releases] already shows.
      *

@@ -1049,19 +1049,18 @@ class AnimeRepository(
      * years after they were posted.
      */
     private fun buildRows(all: List<Anime>): HomeRowsSplit {
-        val nowMinutes = System.currentTimeMillis() / 60_000L
-        val releases = all
-            .filter { HomeRows.rowOf(it.publishedAt, it.latestEpisodeAt) == HomeRows.Row.RELEASE }
-            .sortedWith(NEW_RELEASES_ORDER)
-            .take(NEW_RELEASES_COUNT)
-        val episodes = HomeRows.episodesWithoutReleases(
-            all.filter { HomeRows.rowOf(it.publishedAt, it.latestEpisodeAt) == HomeRows.Row.EPISODE }
-                .filter { HomeRows.isRecent(it.latestEpisodeAt, nowMinutes) }
-                .sortedWith(NEW_EPISODES_ORDER),
-            releases,
+        // The rule itself lives in [HomeRows.split], so the live check runs
+        // exactly this code instead of a copy of it.
+        val split = HomeRows.split(
+            all = all,
             id = { it.id },
-        ).take(NEW_EPISODES_COUNT)
-        return HomeRowsSplit(releases = releases, episodes = episodes)
+            publishedAt = { it.publishedAt },
+            latestEpisodeAt = { it.latestEpisodeAt },
+            nowMinutes = System.currentTimeMillis() / 60_000L,
+            releaseCount = NEW_RELEASES_COUNT,
+            episodeCount = NEW_EPISODES_COUNT,
+        )
+        return HomeRowsSplit(releases = split.releases, episodes = split.episodes)
     }
 
     /**
@@ -1925,29 +1924,11 @@ class AnimeRepository(
 
     private companion object {
         /**
-         * Newest episode first — and a TOTAL order. With one key, equal stamps
-         * fell back to whatever order the merge happened to produce, so a tie
-         * was enough to reshuffle the row between builds. The tie-breakers make
-         * the order a function of the cards alone.
-         */
-        private val NEW_EPISODES_ORDER: Comparator<Anime> =
-            compareByDescending<Anime> { it.latestEpisodeAt }
-                .thenByDescending { it.publishedAt }
-                .thenByDescending { it.updatedAt }
-                .thenBy { it.id }
-
-        /**
          * "All Anime" — the ADH-only recency in the shape this grid always had
          * (most recently updated OR newly released), with a total order.
          */
         private val ALL_ORDER: Comparator<Anime> =
             compareByDescending<Anime> { maxOf(it.latestEpisodeAt, it.publishedAt) }
-                .thenBy { it.id }
-
-        /** Newest release first, same total-order rule. */
-        private val NEW_RELEASES_ORDER: Comparator<Anime> =
-            compareByDescending<Anime> { it.publishedAt }
-                .thenByDescending { it.latestEpisodeAt }
                 .thenBy { it.id }
 
         const val NEW_RELEASES_COUNT = 12
