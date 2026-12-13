@@ -47,15 +47,28 @@ fun main() {
         HomeRows.gotNewEpisode("2026-11-01T20:00:00", "2026-11-08T20:00:00"),
         true,
     )
+    // ONE HOUR LATER ON THE SAME DAY IS NOT AN EPISODE. Both sites post a show
+    // and then fill its episode links in over the following hours.
     expect(
-        "exactly one hour later",
+        "one hour later, same day -> still the release",
         HomeRows.gotNewEpisode("2026-12-01T10:00:00", "2026-12-01T11:00:00"),
-        true,
+        false,
     )
     expect(
         "59 minutes later",
         HomeRows.gotNewEpisode("2026-12-01T10:00:00", "2026-12-01T10:59:00"),
         false,
+    )
+    // The next day, but only minutes later (23:50 -> 00:10): still one upload.
+    expect(
+        "next day but 20 minutes later",
+        HomeRows.gotNewEpisode("2026-12-01T23:50:00", "2026-12-02T00:10:00"),
+        false,
+    )
+    expect(
+        "next day, an hour later",
+        HomeRows.gotNewEpisode("2026-12-10T21:00:58", "2026-12-11T00:36:13"),
+        true,
     )
     // ToonWorld4All stamps can be EARLIER than the post date.
     expect(
@@ -108,17 +121,33 @@ fun main() {
         HomeRows.rowOf("2026-12-12T19:31:13", "2026-12-12T19:31:25"),
         HomeRows.Row.RELEASE,
     )
-    // THE REGRESSION: the newest T4A upload of 2026-12-12, finished 5h after
-    // its post date, is an EPISODE. It used to sit in the release row and be
-    // cut from the episode row, so New Episodes lost its newest cards.
+    // THE ORIGINAL REGRESSION, now the other way round: ToonWorld4All's newest
+    // upload of 2026-12-12 was finished five hours after its post date, SAME
+    // DAY. It is a brand-new anime, so it belongs to New Releases.
     expect(
-        "newest T4A upload finished 5h later -> episode, not release",
+        "newest T4A upload finished 5h later, same day -> release",
         HomeRows.rowOf("2026-12-12T15:30:23", "2026-12-12T20:37:20"),
+        HomeRows.Row.RELEASE,
+    )
+    expect(
+        "Ranma S3 (posted 22:30, finished 23:32) -> release",
+        HomeRows.rowOf("2026-12-12T22:30:57", "2026-12-12T23:32:15"),
+        HomeRows.Row.RELEASE,
+    )
+    expect(
+        "Devil's Crest (same day, 3h later) -> release",
+        HomeRows.rowOf("2026-12-11T17:30:11", "2026-12-11T20:32:29"),
+        HomeRows.Row.RELEASE,
+    )
+    // A real second episode lands on a later day.
+    expect(
+        "Exiled Heavy Knight (next day) -> episode",
+        HomeRows.rowOf("2026-12-10T21:00:58", "2026-12-11T00:36:13"),
         HomeRows.Row.EPISODE,
     )
     expect(
-        "Devil's Crest (3h later) -> episode",
-        HomeRows.rowOf("2026-12-11T17:30:11", "2026-12-11T20:32:29"),
+        "Blue Box S2 (posted Oct 4, updated Nov 22) -> episode",
+        HomeRows.rowOf("2026-10-04T14:00:22", "2026-11-22T18:52:32"),
         HomeRows.Row.EPISODE,
     )
     expect(
@@ -146,13 +175,18 @@ fun main() {
         false,
     )
     expect(
-        "JoJo S6 (7h later) -> new episode",
+        "JoJo S6 (same day, 7h later) -> release",
         HomeRows.gotNewEpisode("2026-12-04T13:55:37", "2026-12-04T21:18:20"),
-        true,
+        false,
     )
     expect(
-        "Oggy S3-9 (4h later) -> new episode",
+        "Oggy S3-9 (same day, 4h later) -> release",
         HomeRows.gotNewEpisode("2026-12-05T13:31:57", "2026-12-05T18:18:52"),
+        false,
+    )
+    expect(
+        "Attack on Titan S4 (Nov 9 post, Nov 13 update) -> episode",
+        HomeRows.gotNewEpisode("2026-11-09T22:49:18", "2026-11-13T23:31:24"),
         true,
     )
     expect(

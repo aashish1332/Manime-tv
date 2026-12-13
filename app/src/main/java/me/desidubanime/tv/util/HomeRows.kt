@@ -13,18 +13,29 @@ package me.desidubanime.tv.util
 object HomeRows {
 
     /**
-     * An update this long after the post date counts as a new episode.
-     *
-     * A post is created and then edited seconds later while its first episode
-     * links are added; that is still ONE upload. Measured on AnimeDubHindi
-     * (2026-12-09): 327 of 555 cards sit under one hour, and the cards that
-     * really gained an episode later sit at 2 hours and up.
+     * An update on a LATER day, this long after the post date, counts as a new
+     * episode.
      */
     const val NEW_EPISODE_MIN_GAP_MINUTES = 60L
 
     /**
-     * True when [latestEpisodeAt] is at least [minGapMinutes] after
-     * [publishedAt] — an episode landed after the anime was added.
+     * True when a new episode landed AFTER the anime was added: the newest
+     * stamp falls on a later calendar day than the post, at least
+     * [minGapMinutes] after it.
+     *
+     * THE DAY IS THE WHOLE POINT. Both sites write a post first and fill in its
+     * episode links over the following hours of the SAME day. Measured live on
+     * ToonWorld4All (2026-12-12): Ranma S3 posted 22:30 and finished 23:32,
+     * Love Unseen 15:30 → 20:37, A Wild Last Boss 19:00 → 23:16, Classroom S4
+     * 20:55 → 21:03. Under the old one-hour rule those brand-new anime were
+     * called "new episodes", so they vanished from New Releases and filled the
+     * top of New Episodes — two rows showing the same new shows, which is what
+     * the viewer saw.
+     *
+     * AnimeDubHindi behaves the same way: Oggy S3-9 (13:31 → 18:18), JoJo S6
+     * (13:55 → 21:18) and Frontier Lord (17:21 → 19:30) were all posted and
+     * finished on one day, while a real later episode (Blue Box S2, posted
+     * 2026-10-04, updated 2026-11-22) sits on a different day.
      *
      * Unreadable stamps keep the card unless the two stamps are identical: a
      * format change can then only put a card back in the row, never empty it.
@@ -36,6 +47,10 @@ object HomeRows {
     ): Boolean {
         if (latestEpisodeAt.isBlank()) return false
         if (publishedAt.isBlank()) return true
+        // "2026-12-12T22:30:57" -> "2026-12-12". Same day = one upload.
+        val addedDay = publishedAt.take(10)
+        val updatedDay = latestEpisodeAt.take(10)
+        if (addedDay.length == 10 && updatedDay.length == 10 && addedDay == updatedDay) return false
         val added = stampMinutes(publishedAt)
         val updated = stampMinutes(latestEpisodeAt)
         if (added == null || updated == null) return latestEpisodeAt != publishedAt
@@ -77,9 +92,9 @@ object HomeRows {
      * The row a card belongs to: ONE card, ONE row.
      *
      * Releases hold the anime whose FIRST upload is the newest fact about them
-     * (nothing was added after the post went up). Episodes hold the anime that
-     * gained an episode after they were added. The rows are disjoint by
-     * CONSTRUCTION, so nothing has to be removed afterwards.
+     * (nothing was added on a later day). Episodes hold the anime that gained
+     * an episode after they were added. The rows are disjoint by CONSTRUCTION,
+     * so nothing has to be removed afterwards.
      *
      * That removal was the last bug: the two rows used to be "the newest cards
      * by post date" and "the newest cards by update date, minus the first row".

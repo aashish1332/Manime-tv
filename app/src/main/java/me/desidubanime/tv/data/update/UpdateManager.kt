@@ -54,7 +54,7 @@ sealed interface UpdateState {
  * independent downloads and two installer prompts.
  *
  * Policy, in the order it matters on a TV box:
- *  - check at most every [AUTO_CHECK_INTERVAL_MS] on launch, and always on
+ *  - check on launch (at most once every [LAUNCH_QUIET_MS]), and always on
  *    demand from Settings;
  *  - never offer an update while a video is playing (a dialog over a film is
  *    worse than a stale version) — the viewer can check in Settings instead;
@@ -64,7 +64,17 @@ sealed interface UpdateState {
  */
 object UpdateManager {
 
-    private const val AUTO_CHECK_INTERVAL_MS = 6L * 60 * 60 * 1000
+    /**
+     * A launch inside this window of the last check reuses its answer.
+     *
+     * This used to be six hours, which hid a release published in between: a
+     * box that checked at 18:00 stayed quiet about a 19:00 release until
+     * midnight (seen live with 1.3.8 -> 1.3.9, published minutes after the
+     * previous version's check). The request is conditional (`If-None-Match`),
+     * and GitHub does not count a 304 against the hourly limit, so asking every
+     * launch is affordable.
+     */
+    private const val LAUNCH_QUIET_MS = 10L * 60 * 1000
     private const val PREFS = "update_state.json"
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -107,20 +117,11 @@ object UpdateManager {
             val prefs = readPrefs()
             val last = prefs["lastCheckMs"]?.jsonPrimitive?.longOrNull ?: 0L
             val skipped = prefs["skippedTag"]?.jsonPrimitive?.contentOrNull
-            val checkedVersion = prefs["lastCheckVersion"]?.jsonPrimitive?.contentOrNull
-            // The quiet window is only trustworthy for the version that opened
-            // it. Right after an update the cached release body still describes
-            // the PREVIOUS build, so a box that had just installed 1.3.0 kept
-            // answering "latest = 1.3.0" for six hours even though 1.3.1 was
-            // already published. A different installed version therefore means
-            // the window is void: go to the network.
-            val sameBuild = checkedVersion == null || checkedVersion == versionName
-            if (sameBuild && System.currentTimeMillis() - last < AUTO_CHECK_INTERVAL_MS) {
-                // Within the quiet window: still honour a release we already
-                // know about from the cached body.
-                offerFromCache(skipped)
-                return
-            }
+            // A release this box already knows about is offered AT ONCE, from
+            // disk, before any request: the notice must not wait for GitHub.
+            offerFromCache(skipped)
+            // Then always ask, unless a check just ran in this launch burst.
+            if (System.currentTimeMillis() - last < LAUNCH_QUIET_MS) return
             runCheck(skipped)
         } finally {
             checkLock.unlock()

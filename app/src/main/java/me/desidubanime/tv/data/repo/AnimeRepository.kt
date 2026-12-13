@@ -1029,8 +1029,8 @@ class AnimeRepository(
      *
      * NEW RELEASES = anime whose FIRST episode is the newest fact about them
      * (the post date, [releaseStamp]) — sorted by that date, newest first.
-     * NEW EPISODES = anime that gained an episode AFTER they were added —
-     * sorted by that later stamp, newest first.
+     * NEW EPISODES = anime that gained an episode on a LATER DAY than the
+     * post — sorted by that later stamp, newest first.
      *
      * A card can only pass one of the two tests ([HomeRows.rowOf]), so the rows
      * never repeat a card, and no card is ever dropped from the episode row just
@@ -1038,6 +1038,10 @@ class AnimeRepository(
      * as "releases" and then deleted those ids from the episode row, which is
      * what removed the newest episode uploads of ToonWorld4All from New
      * Episodes.
+     *
+     * "Later day" matters as much as the rows do: both sites post an anime and
+     * then spend the evening filling in its episode links, so a same-day update
+     * is part of the release, not an episode of an older show.
      *
      * The episode row is also limited to uploads from the last
      * [HomeRows.NEW_EPISODE_MAX_AGE_DAYS] days: a site bumps a post for any

@@ -187,7 +187,10 @@ class FeedCacheStore(context: Context) {
          * version-5 build cut the newest episode uploads out of New Episodes
          * because they were also the newest post dates, and those rows must not
          * come back from disk.
+         * Version 7 moves an episode to a LATER DAY than the post: a show that
+         * was finished on its posting day belongs to New Releases, and rows
+         * from version 6 put those brand-new shows in New Episodes.
          */
-        const val CACHE_VERSION = 6
+        const val CACHE_VERSION = 7
     }
 }
