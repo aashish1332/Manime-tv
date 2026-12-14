@@ -93,7 +93,7 @@ class AdhScraper(private val settings: AppSettings) {
     /** Single post by id â€” used to recover ADH-only anime after process death. */
     suspend fun post(id: Int): AdhInfo? = try {
         val body = get(Network.client, "${settings.adhBase()}/wp-json/wp/v2/posts/$id?_embed=1")
-        Network.json.decodeFromString(AdhPost.serializer(), body).toInfo()
+        Network.json.decodeFromString(AdhPost.serializer(), body).let { infoOf(it) }
     } catch (e: Exception) {
         null
     }
@@ -101,38 +101,9 @@ class AdhScraper(private val settings: AppSettings) {
     private suspend fun fetchPosts(pathAndQuery: String, client: OkHttpClient = Network.client): List<AdhInfo> = try {
         val body = get(client, settings.adhBase() + pathAndQuery)
         Network.json.decodeFromString(ListSerializer(AdhPost.serializer()), body)
-            .mapNotNull { it.toInfo() }
+            .mapNotNull { infoOf(it) }
     } catch (e: Exception) {
         emptyList()
-    }
-
-    private fun AdhPost.toInfo(): AdhInfo? {
-        // "Eren the Southpaw Season 1 Hindi, Tamil â€¦ WEB-DL Episodes Download"
-        //  -> "Eren the Southpaw Season 1" (see Titles.clean).
-        val cut = Titles.clean(title.rendered)
-        if (cut.isBlank()) return null
-        val (base, season) = Titles.baseAndSeason(cut)
-
-        val doc = Jsoup.parse(content.rendered)
-        val episodesUrl = doc.select("a[href*=/episode/]").firstOrNull()?.attr("href") ?: return null
-        val synopsis = doc.select("p:contains(Synopsis)").firstOrNull()?.text()
-            ?.removePrefix("Synopsis:")?.trim().orEmpty()
-        val poster = embedded?.featuredMedia?.firstOrNull()?.let { m ->
-            m.mediaDetails?.sizes?.get("large")?.sourceUrl?.ifBlank { null } ?: m.sourceUrl.ifBlank { null }
-        } ?: doc.select("figure img[src]").firstOrNull()?.attr("src").orEmpty()
-
-        return AdhInfo(
-            postId = id,
-            slug = slug,
-            link = link,
-            date = date,
-            modified = modified,
-            titleBase = base,
-            season = season,
-            posterUrl = poster,
-            synopsis = synopsis,
-            episodesUrl = episodesUrl,
-        )
     }
 
     // ---- adhlinks episode page ----
@@ -229,89 +200,168 @@ class AdhScraper(private val settings: AppSettings) {
             me.desidubanime.tv.data.DebugLog.log("ADH-scrape", "episode page is a challenge page - unknown, not empty")
             return AdhEpisodePage(emptyList(), ok = false)
         }
-        val doc = Jsoup.parse(html, url)
+        val page = parsePage(html, url)
+        me.desidubanime.tv.data.DebugLog.log(
+            "ADH-scrape",
+            "Found ${page.episodes.size} episodes with links from ${url.substringAfterLast("/")}",
+        )
+        return page
+    }
 
-        // STRICT episode matcher. The old pattern allowed a bare "E", which
-        // matched inside words: "480P x264 [Size: 69mb]" matched "e: 69" and
-        // turned the FILE SIZE into the current episode number â€” real episodes
-        // ended up with no links while "zombie" cards (Episode 69, 116, â€¦)
-        // carried them. \b + requiring "Ep"/"Episode" makes that impossible.
-        val epRx = Regex("""\bEp(?:isode)?\s*:?\s*0*(\d{1,4})\b""", RegexOption.IGNORE_CASE)
-        val qualityRx = Regex("""\d{3,4}[Pp]""", RegexOption.IGNORE_CASE)
+    companion object {
 
-        val byNumber = LinkedHashMap<Int, ArrayList<HubLink>>()
-        var current = -1
-        var quality = ""
-        doc.body()?.let { body ->
-            walk(body) { node ->
-                when (node) {
-                    is TextNode -> {
-                        val t = node.text().trim()
-                        if (t.isEmpty()) return@walk
-                        val ep = epRx.find(t)
-                        when {
-                            // "Episode: 01" â€” but never the page headline
-                            // ("â€¦ Episodes Download Links" has no digits after).
-                            ep != null && t.length < 40 -> {
-                                current = ep.groupValues[1].toIntOrNull() ?: current
-                                quality = ""
+        /**
+         * Parse one adhlinks page. No network and no settings, so the checks
+         * can run it over a saved page (see :app:adhParseCheck).
+         *
+         * A SERIES page (`/episode/<slug>/`) lists its files under "Episode: N"
+         * headings.
+         *
+         * A MOVIE page (`/movie/<slug>/`) has NO episode heading at all: it is
+         * ONE file set under "[480P x264]" quality headings. Its links are
+         * therefore episode 1. Parsing a movie page as a series found zero
+         * episodes, and a card with zero episodes is pruned as "nothing to
+         * play" — that is how the new Slime movie stayed off the ADH home.
+         */
+        fun parsePage(html: String, url: String): AdhEpisodePage {
+            val doc = Jsoup.parse(html, url)
+
+            // STRICT episode matcher. The old pattern allowed a bare "E", which
+            // matched inside words: "480P x264 [Size: 69mb]" matched "e: 69" and
+            // turned the FILE SIZE into the current episode number, so real
+            // episodes lost their links while "zombie" cards carried them.
+            // \b plus requiring "Ep"/"Episode" makes that impossible.
+            val epRx = Regex("""\bEp(?:isode)?\s*:?\s*0*(\d{1,4})\b""", RegexOption.IGNORE_CASE)
+            val qualityRx = Regex("""\d{3,4}[Pp]""", RegexOption.IGNORE_CASE)
+
+            val byNumber = LinkedHashMap<Int, ArrayList<HubLink>>()
+            // A movie page has no "Episode: N" heading, so its single file set
+            // starts as episode 1 instead of waiting for one that never comes.
+            var current = if (isMoviePage(url)) 1 else -1
+            var quality = ""
+            doc.body()?.let { body ->
+                walk(body) { node ->
+                    when (node) {
+                        is TextNode -> {
+                            val t = node.text().trim()
+                            if (t.isEmpty()) return@walk
+                            val ep = epRx.find(t)
+                            when {
+                                // "Episode: 01", but never the page headline
+                                // ("... Episodes Download Links" has no digits).
+                                ep != null && t.length < 40 -> {
+                                    current = ep.groupValues[1].toIntOrNull() ?: current
+                                    quality = ""
+                                }
+                                qualityRx.containsMatchIn(t) && t.length < 80 ->
+                                    quality = Hosters.normalizeQuality(t)
                             }
-                            qualityRx.containsMatchIn(t) && t.length < 80 ->
-                                quality = Hosters.normalizeQuality(t)
                         }
-                    }
-                    is Element -> if (node.tagName() == "a" && current > 0) {
-                        val href = node.attr("abs:href").ifBlank { node.attr("href") }
-                        // EVERY hoster button is a file link â€” HubCloud (/drive/),
-                        // GDFlix / FilePress / FileBee (/file/). Collect them all,
-                        // tagged with their hoster so the player can label them and
-                        // route HubCloud to the fast plain-HTTP resolver. The
-                        // adhlinks site's own anchors (re.php redirects, MEGA
-                        // redirect.php) never match Hosters.isFileLink and stay out.
-                        val hoster = Hosters.detect(href)
-                        if (hoster != null) {
-                            // Extract quality from anchor text, title, or data attributes
-                            val anchorText = node.text().trim()
-                            val anchorTitle = node.attr("title").trim()
-                            val anchorDataQuality = node.attr("data-quality").trim()
-                            val anchorClass = node.attr("class").trim()
-                            val candidateQuality = listOf(anchorText, anchorTitle, anchorDataQuality, anchorClass)
-                                .firstOrNull { qualityRx.containsMatchIn(it) }
-                                ?.let { Hosters.normalizeQuality(it) }
-                            val finalQuality = candidateQuality ?: quality.ifBlank { "Default" }
-                            byNumber.getOrPut(current) { ArrayList() }
-                                .add(
-                                    HubLink(
-                                        quality = finalQuality,
-                                        driveUrl = href,
-                                        hoster = hoster,
-                                        source = me.desidubanime.tv.data.model.LinkSource.ADH,
-                                    ),
+                        is Element -> if (node.tagName() == "a" && current > 0) {
+                            val href = node.attr("abs:href").ifBlank { node.attr("href") }
+                            // EVERY hoster button is a file link: HubCloud
+                            // (/drive/), GDFlix / FilePress / FileBee (/file/).
+                            // Collect them all, tagged with their hoster, so the
+                            // player can label them and route HubCloud to the
+                            // fast plain-HTTP resolver. The site's own anchors
+                            // (re.php, MEGA redirect.php) never match.
+                            val hoster = Hosters.detect(href)
+                            if (hoster != null) {
+                                // Quality from anchor text, title or data attributes.
+                                val anchorText = node.text().trim()
+                                val anchorTitle = node.attr("title").trim()
+                                val anchorDataQuality = node.attr("data-quality").trim()
+                                val anchorClass = node.attr("class").trim()
+                                val candidateQuality = listOf(
+                                    anchorText,
+                                    anchorTitle,
+                                    anchorDataQuality,
+                                    anchorClass,
                                 )
+                                    .firstOrNull { qualityRx.containsMatchIn(it) }
+                                    ?.let { Hosters.normalizeQuality(it) }
+                                val finalQuality = candidateQuality ?: quality.ifBlank { "Default" }
+                                byNumber.getOrPut(current) { ArrayList() }
+                                    .add(
+                                        HubLink(
+                                            quality = finalQuality,
+                                            driveUrl = href,
+                                            hoster = hoster,
+                                            source = me.desidubanime.tv.data.model.LinkSource.ADH,
+                                        ),
+                                    )
+                            }
                         }
                     }
                 }
             }
+            val episodes = byNumber.mapNotNull { (num, links) ->
+                if (links.isEmpty()) null else HubEpisode(number = num, links = dedupe(links))
+            }
+            return AdhEpisodePage(episodes = episodes.sortedBy { it.number })
         }
-        val episodes = byNumber.mapNotNull { (num, links) ->
-            if (links.isEmpty()) null else HubEpisode(number = num, links = dedupe(links))
+
+        /**
+         * One ADH post -> matchable info, or null when the post links neither
+         * an episode page nor a movie page: with no page there is nothing to
+         * play, so it must not become a card.
+         *
+         * No settings and no network, so the checks can run it on a saved post
+         * (see :app:adhParseCheck).
+         */
+        fun infoOf(post: AdhPost): AdhInfo? {
+            // "Eren the Southpaw Season 1 Hindi, Tamil ... WEB-DL Episodes
+            // Download" -> "Eren the Southpaw Season 1" (see Titles.clean).
+            val cut = Titles.clean(post.title.rendered)
+            if (cut.isBlank()) return null
+            val (base, season) = Titles.baseAndSeason(cut)
+
+            val doc = Jsoup.parse(post.content.rendered)
+            // A MOVIE post links a /movie/<slug> page instead of
+            // /episode/<slug>. Asking for an /episode/ link only returned null
+            // for every movie, so the post became no card at all (measured
+            // 2026-12-14: the Slime movie and 5 more in the newest 60 posts).
+            val episodesUrl = doc
+                .select("a[href*=/episode/], a[href*=/movie/]")
+                .firstOrNull()?.attr("href")
+                ?: return null
+            val synopsis = doc.select("p:contains(Synopsis)").firstOrNull()?.text()
+                ?.removePrefix("Synopsis:")?.trim().orEmpty()
+            val poster = post.embedded?.featuredMedia?.firstOrNull()?.let { m ->
+                m.mediaDetails?.sizes?.get("large")?.sourceUrl?.ifBlank { null }
+                    ?: m.sourceUrl.ifBlank { null }
+            } ?: doc.select("figure img[src]").firstOrNull()?.attr("src").orEmpty()
+
+            return AdhInfo(
+                postId = post.id,
+                slug = post.slug,
+                link = post.link,
+                date = post.date,
+                modified = post.modified,
+                titleBase = base,
+                season = season,
+                posterUrl = poster,
+                synopsis = synopsis,
+                episodesUrl = episodesUrl,
+            )
         }
-        // Debug: Log what was found
-        me.desidubanime.tv.data.DebugLog.log("ADH-scrape", "Found ${episodes.size} episodes with links from ${url.substringAfterLast("/")}")
-        return AdhEpisodePage(episodes = episodes.sortedBy { it.number })
-    }
 
-    /** One link per (quality, hoster) pair, highest resolution first, HubCloud before others. */
-    private fun dedupe(links: List<HubLink>): List<HubLink> =
-        links.distinctBy { "${it.quality}|${it.hoster}" }
-            .sortedWith(compareByDescending<HubLink> {
-                Regex("""(\d{3,4})P""", RegexOption.IGNORE_CASE).find(it.quality)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-            }.thenBy { if (it.hoster == "HubCloud") 0 else 1 })
+        /** True for a movie page — one file set, no episode headings. */
+        private fun isMoviePage(url: String): Boolean =
+            url.contains("/movie/", ignoreCase = true)
 
-    private fun walk(root: Element, visit: (org.jsoup.nodes.Node) -> Unit) {
-        for (node in root.childNodes()) {
-            visit(node)
-            if (node is Element) walk(node, visit)
+        /** One link per (quality, hoster) pair, highest resolution first, HubCloud before others. */
+        private fun dedupe(links: List<HubLink>): List<HubLink> =
+            links.distinctBy { "${it.quality}|${it.hoster}" }
+                .sortedWith(compareByDescending<HubLink> {
+                    Regex("""(\d{3,4})P""", RegexOption.IGNORE_CASE).find(it.quality)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+                }.thenBy { if (it.hoster == "HubCloud") 0 else 1 })
+
+        private fun walk(root: Element, visit: (org.jsoup.nodes.Node) -> Unit) {
+            for (node in root.childNodes()) {
+                visit(node)
+                if (node is Element) walk(node, visit)
+            }
         }
     }
 
