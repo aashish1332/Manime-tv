@@ -20,6 +20,7 @@ import me.desidubanime.tv.data.model.SearchResults
 import me.desidubanime.tv.data.model.TwEpisode
 import me.desidubanime.tv.data.model.TwEpisodePage
 import me.desidubanime.tv.data.model.TwInfo
+import me.desidubanime.tv.data.model.episodePageSlug
 import me.desidubanime.tv.data.settings.AppSettings
 import me.desidubanime.tv.scrape.AdhScraper
 import me.desidubanime.tv.scrape.ToonWorldScraper
@@ -379,6 +380,17 @@ class AnimeRepository(
     /** animeId -> matched ToonWorld post. TW-only ids use -(postId + TW_ID_OFFSET). */
     private val twByAnimeId = java.util.concurrent.ConcurrentHashMap<Int, TwInfo>()
 
+    /**
+     * adhlinks episode-page slug -> when that page last got an episode.
+     *
+     * ADH's anime post does not move when an episode lands, so this map is the
+     * only real episode time on the ADH side (see [AdhEpisodeStamp] and
+     * [recencyStamp]). One request per ADH feed build fills it; an empty map
+     * (offline, blocked host) falls back to ADH's own post stamps.
+     */
+    @Volatile
+    private var adhEpisodeStamps: Map<String, String> = emptyMap()
+
     /** adhlinks page URL -> parsed page (episode/quality/drive links + dda slug). */
     private val adhPageCache = LruMap<String, Cached<AdhEpisodePage>>(100)
 
@@ -412,6 +424,9 @@ class AnimeRepository(
         libraryPageCache.clear()
         adhCatalog = null
         adhWindow = null
+        // Episode times are re-read with the next feed (the episode host moved
+        // with the domain, and a stale map would order New Episodes wrongly).
+        adhEpisodeStamps = emptyMap()
         adhByAnimeId.clear()
         adhPageCache.clear()
         feedStore?.clear()
@@ -909,6 +924,25 @@ class AnimeRepository(
         }
 
     /**
+     * Fill [adhEpisodeStamps] for the ADH home.
+     *
+     * One request to the episode host's own WordPress list (it carries one post
+     * per episode page), so the app learns when each anime's newest episode
+     * went up without reading a single 230 KB episode page. Feed lane.
+     *
+     * A failed read keeps the previous map: an offline launch can only leave
+     * the New Episodes row as it already was, never empty it.
+     */
+    private suspend fun loadAdhEpisodeStamps(posts: List<AdhInfo>) {
+        val pageUrl = posts.firstNotNullOfOrNull { p ->
+            p.episodesUrl.takeIf { it.isNotBlank() }
+        } ?: return
+        val stamps = runCatching { adh.episodeStamps(pageUrl) }.getOrDefault(emptyList())
+        if (stamps.isEmpty()) return
+        adhEpisodeStamps = stamps.associate { it.episodeSlug to it.modifiedAt }
+    }
+
+    /**
      * THE ADH HOME — AnimeDubHindi on its own, the page the app always opened.
      *
      * T4A is not fetched here any more: it has its own home and must not be
@@ -920,6 +954,10 @@ class AnimeRepository(
         // The FEED lane (wpFeed / Network.feed) so a feed load and a click never
         // share a connection queue.
         val adhPosts = runCatching { adhPostsForMerge(Network.feed) }.getOrDefault(emptyList())
+
+        // Real episode times before any card is stamped — the New Episodes row
+        // is built from them. One small request, and it never fails the feed.
+        loadAdhEpisodeStamps(adhPosts)
 
         // ---- AnimeDubHindi: the only source of this page ----
         var all = withContext(mergeLane) { mergeAdhFirst(adhPosts, Network.feed) }
@@ -1027,26 +1065,16 @@ class AnimeRepository(
     /**
      * Split one page's cards into its two rows.
      *
-     * NEW RELEASES = anime whose FIRST episode is the newest fact about them
-     * (the post date, [releaseStamp]) — sorted by that date, newest first.
-     * NEW EPISODES = anime that gained an episode on a LATER DAY than the
-     * post — sorted by that later stamp, newest first.
+     * NEW RELEASES = the newest [NEW_RELEASES_COUNT] by their FIRST upload
+     * ([Anime.publishedAt]) — "anime released recently", never ordered by a
+     * later episode.
      *
-     * A card can only pass one of the two tests ([HomeRows.rowOf]), so the rows
-     * never repeat a card, and no card is ever dropped from the episode row just
-     * because its post date is recent. The old code took the newest post dates
-     * as "releases" and then deleted those ids from the episode row, which is
-     * what removed the newest episode uploads of ToonWorld4All from New
-     * Episodes.
+     * NEW EPISODES = the newest [NEW_EPISODES_COUNT] by their newest episode
+     * upload ([Anime.latestEpisodeAt]) — any anime, new or old.
      *
-     * "Later day" matters as much as the rows do: both sites post an anime and
-     * then spend the evening filling in its episode links, so a same-day update
-     * is part of the release, not an episode of an older show.
-     *
-     * The episode row is also limited to uploads from the last
-     * [HomeRows.NEW_EPISODE_MAX_AGE_DAYS] days: a site bumps a post for any
-     * edit, so without the limit the row padded itself with packs re-uploaded
-     * years after they were posted.
+     * A brand-new anime is in both rows on purpose: its first episode is also
+     * its newest episode. The rows used to be forced apart, which is exactly
+     * what made them read as swapped.
      */
     private fun buildRows(all: List<Anime>): HomeRowsSplit {
         // The rule itself lives in [HomeRows.split], so the live check runs
@@ -1054,9 +1082,8 @@ class AnimeRepository(
         val split = HomeRows.split(
             all = all,
             id = { it.id },
-            publishedAt = { it.publishedAt },
+            releasedAt = { it.publishedAt },
             latestEpisodeAt = { it.latestEpisodeAt },
-            nowMinutes = System.currentTimeMillis() / 60_000L,
             releaseCount = NEW_RELEASES_COUNT,
             episodeCount = NEW_EPISODES_COUNT,
         )
@@ -1894,25 +1921,31 @@ class AnimeRepository(
             .trim()
 
     /**
-     * ORDERING COMES FROM ANIMEDUBHINDI ALONE for every card it carries.
+     * When this anime's newest episode landed.
      *
-     * ToonWorld4All republishes a series some time AFTER ADH, so its `modified`
-     * stamp says when T4A got round to uploading, not when the episode landed.
-     * Folding it into the sort moved the same episode around depending on which
-     * sites a card happened to match, and a T4A upload of an old show looked
-     * like a new episode. T4A stamps order only the cards ADH does not carry at
-     * all — for those it is the only source there is.
+     * ADH: the adhlinks stamp of this anime's episode page ([adhEpisodeStamps]),
+     * which moves on every episode upload. ADH's OWN post stamp is only a
+     * fallback — it does not move when episodes are added (measured 2026-12-14:
+     * Classroom S4 posted and last modified 2026-12-01, episodes up to 12-12).
+     *
+     * T4A: its post `modified`, which does move on every episode upload. T4A
+     * stamps order only the cards ADH does not carry at all.
      */
     private fun recencyStamp(a: Anime): String {
-        val adhMod = a.adhPostId?.let { adhByAnimeId[a.id]?.modified }.orEmpty()
-        if (adhMod.isNotBlank()) return adhMod
+        val adh = a.adhPostId?.let { adhByAnimeId[a.id] }
+        if (adh != null) {
+            val real = adhEpisodeStamps[episodePageSlug(adh.episodesUrl)].orEmpty()
+            if (real.isNotBlank()) return real
+            return adh.modified
+        }
         val twMod = a.twPostId?.let { twByAnimeId[a.id]?.modified }.orEmpty()
         return maxOf(a.updatedAt, twMod)
     }
 
     /**
-     * Release date — same rule: ADH's own post date when ADH has this anime,
-     * otherwise T4A's. A T4A re-publish must not age a card up or down.
+     * Release date — when the anime FIRST went up, from the site's post date.
+     * ADH's own post date when ADH has this anime, otherwise T4A's earliest.
+     * A later episode never moves this stamp.
      */
     private fun releaseStamp(a: Anime): String {
         val adhDate = a.adhPostId?.let { adhByAnimeId[a.id]?.date }.orEmpty()

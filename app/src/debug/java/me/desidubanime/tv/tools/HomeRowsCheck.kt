@@ -3,9 +3,9 @@ package me.desidubanime.tv.tools
 import me.desidubanime.tv.util.HomeRows
 
 /**
- * Standalone check for [HomeRows] — the rule that keeps the New Episodes row
- * and the New Releases row from being the same list. DEBUG SOURCE SET on
- * purpose: it never ships in a release APK and needs no test dependency.
+ * Standalone check for [HomeRows] — the rule behind the two home rows.
+ * DEBUG SOURCE SET on purpose: it never ships in a release APK and needs no
+ * test dependency.
  *
  *   gradlew.bat --init-script tools/search_check/check.init.gradle :app:homeRowsCheck
  *
@@ -22,177 +22,143 @@ private fun expect(name: String, actual: Any?, expected: Any?) {
     println((if (ok) "  ok    " else "  FAIL  ") + name + if (ok) "" else "  -> got $actual, expected $expected")
 }
 
+/** A card as the feed holds it: release date, newest episode date. */
+private data class Card(val id: Int, val releasedAt: String, val episodeAt: String)
+
+private fun cards(vararg c: Card): List<Card> = c.toList()
+
+private fun split(
+    all: List<Card>,
+    releaseCount: Int = 12,
+    episodeCount: Int = 20,
+): HomeRows.Split<Card> = HomeRows.split(
+    all = all,
+    id = { it.id },
+    releasedAt = { it.releasedAt },
+    latestEpisodeAt = { it.episodeAt },
+    releaseCount = releaseCount,
+    episodeCount = episodeCount,
+)
+
+private fun ids(list: List<Card>): List<Int> = list.map { it.id }
+
 fun main() {
-    println("== stamp parser ==")
-    expect("epoch", HomeRows.stampMinutes("1970-01-01T00:00:00"), 0L)
-    expect(
-        "one day apart is 1440 minutes",
-        HomeRows.stampMinutes("2026-12-09T17:53:00")?.minus(HomeRows.stampMinutes("2026-12-08T17:53:00") ?: 0L),
-        1_440L,
+    println("== each row is built from its own date ==")
+    // 1: released 12-01, newest episode 12-13 (an ongoing show — the card the
+    //    old rule put in New Episodes even though it was a recent release).
+    // 2: released 12-12, one episode on 12-12 (brand new).
+    // 3: released 11-01, newest episode 12-14 (an old show with the newest episode).
+    val live = cards(
+        Card(1, "2026-12-01T13:16:34", "2026-12-13T21:37:32"),
+        Card(2, "2026-12-12T20:51:51", "2026-12-12T19:57:15"),
+        Card(3, "2026-11-01T18:00:00", "2026-12-14T09:00:00"),
     )
-    expect("zone suffix ignored", HomeRows.stampMinutes("2026-12-09T17:53:06+05:30"), HomeRows.stampMinutes("2026-12-09T17:53:06"))
-    expect("garbage", HomeRows.stampMinutes("not a date"), null)
-    expect("too short", HomeRows.stampMinutes("2026-12"), null)
-    expect("bad month", HomeRows.stampMinutes("2026-13-09T17:53:06"), null)
-
-    println("== new episode or new release ==")
-    // A post created and edited seconds later is ONE upload: a release.
     expect(
-        "brand-new post (11s apart) is a release",
-        HomeRows.gotNewEpisode("2026-12-09T17:53:06", "2026-12-09T17:53:17"),
+        "releases = newest RELEASE first, even when an older one has the newest episode",
+        ids(split(live).releases),
+        listOf(2, 1, 3),
+    )
+    expect(
+        "episodes = newest EPISODE first, any anime",
+        ids(split(live).episodes),
+        listOf(3, 1, 2),
+    )
+    expect(
+        "a card with the newest episode stays at its release position",
+        ids(split(live, releaseCount = 2).releases),
+        listOf(2, 1),
+    )
+    expect(
+        "the release row never holds an old release because of a new episode",
+        split(live, releaseCount = 2).releases.any { it.id == 3 },
         false,
     )
+    // THE REPORTED BUG, both directions:
     expect(
-        "episode a week later",
-        HomeRows.gotNewEpisode("2026-11-01T20:00:00", "2026-11-08T20:00:00"),
-        true,
-    )
-    // ONE HOUR LATER ON THE SAME DAY IS NOT AN EPISODE. Both sites post a show
-    // and then fill its episode links in over the following hours.
-    expect(
-        "one hour later, same day -> still the release",
-        HomeRows.gotNewEpisode("2026-12-01T10:00:00", "2026-12-01T11:00:00"),
-        false,
-    )
-    expect(
-        "59 minutes later",
-        HomeRows.gotNewEpisode("2026-12-01T10:00:00", "2026-12-01T10:59:00"),
-        false,
-    )
-    // The next day, but only minutes later (23:50 -> 00:10): still one upload.
-    expect(
-        "next day but 20 minutes later",
-        HomeRows.gotNewEpisode("2026-12-01T23:50:00", "2026-12-02T00:10:00"),
-        false,
-    )
-    expect(
-        "next day, an hour later",
-        HomeRows.gotNewEpisode("2026-12-10T21:00:58", "2026-12-11T00:36:13"),
-        true,
-    )
-    // ToonWorld4All stamps can be EARLIER than the post date.
-    expect(
-        "update before the date",
-        HomeRows.gotNewEpisode("2026-12-09T20:00:57", "2026-12-09T19:57:57"),
-        false,
-    )
-    expect("no update stamp", HomeRows.gotNewEpisode("2026-12-01T10:00:00", ""), false)
-    expect("no date", HomeRows.gotNewEpisode("", "2026-12-01T10:00:00"), true)
-    expect("unreadable stamps, different", HomeRows.gotNewEpisode("garbage", "2026-12-01T10:00:00"), true)
-    expect("unreadable stamps, identical", HomeRows.gotNewEpisode("garbage", "garbage"), false)
-    expect("year boundary", HomeRows.gotNewEpisode("2025-12-31T23:30:00", "2026-01-01T00:30:00"), true)
-    expect("leap day", HomeRows.gotNewEpisode("2024-02-28T12:00:00", "2024-02-29T12:00:00"), true)
-
-    println("== the two rows never share a card ==")
-    expect(
-        "a release is dropped from the episode row",
-        HomeRows.episodesWithoutReleases(listOf(1, 2, 3), listOf(2)) { it },
-        listOf(1, 3),
-    )
-    expect(
-        "episode order is kept",
-        HomeRows.episodesWithoutReleases(listOf(5, 4, 3, 2), listOf(4)) { it },
-        listOf(5, 3, 2),
-    )
-    expect(
-        "no releases -> episode row unchanged",
-        HomeRows.episodesWithoutReleases(listOf(1, 2), emptyList()) { it },
-        listOf(1, 2),
-    )
-    expect(
-        "no episodes -> empty",
-        HomeRows.episodesWithoutReleases(emptyList(), listOf(1)) { it },
-        emptyList<Int>(),
-    )
-    expect(
-        "every episode is a release -> empty",
-        HomeRows.episodesWithoutReleases(listOf(1, 2), listOf(1, 2)) { it },
-        emptyList<Int>(),
-    )
-    expect(
-        "a release not in the episode row removes nothing",
-        HomeRows.episodesWithoutReleases(listOf(1, 2), listOf(9)) { it },
-        listOf(1, 2),
-    )
-
-    println("== one card, one row ==")
-    expect(
-        "brand-new post -> release",
-        HomeRows.rowOf("2026-12-12T19:31:13", "2026-12-12T19:31:25"),
-        HomeRows.Row.RELEASE,
-    )
-    // THE ORIGINAL REGRESSION, now the other way round: ToonWorld4All's newest
-    // upload of 2026-12-12 was finished five hours after its post date, SAME
-    // DAY. It is a brand-new anime, so it belongs to New Releases.
-    expect(
-        "newest T4A upload finished 5h later, same day -> release",
-        HomeRows.rowOf("2026-12-12T15:30:23", "2026-12-12T20:37:20"),
-        HomeRows.Row.RELEASE,
-    )
-    expect(
-        "Ranma S3 (posted 22:30, finished 23:32) -> release",
-        HomeRows.rowOf("2026-12-12T22:30:57", "2026-12-12T23:32:15"),
-        HomeRows.Row.RELEASE,
-    )
-    expect(
-        "Devil's Crest (same day, 3h later) -> release",
-        HomeRows.rowOf("2026-12-11T17:30:11", "2026-12-11T20:32:29"),
-        HomeRows.Row.RELEASE,
-    )
-    // A real second episode lands on a later day.
-    expect(
-        "Exiled Heavy Knight (next day) -> episode",
-        HomeRows.rowOf("2026-12-10T21:00:58", "2026-12-11T00:36:13"),
-        HomeRows.Row.EPISODE,
-    )
-    expect(
-        "Blue Box S2 (posted Oct 4, updated Nov 22) -> episode",
-        HomeRows.rowOf("2026-10-04T14:00:22", "2026-11-22T18:52:32"),
-        HomeRows.Row.EPISODE,
-    )
-    expect(
-        "The Apothecary Diaries S3 (4 min later) -> release",
-        HomeRows.rowOf("2026-12-11T21:00:47", "2026-12-11T21:04:40"),
-        HomeRows.Row.RELEASE,
-    )
-
-    println("== an episode must actually be new ==")
-    // A fixed "now": 2026-12-12T00:00:00.
-    val now = HomeRows.stampMinutes("2026-12-12T00:00:00") ?: 0L
-    expect("episode added 7 days ago", HomeRows.isRecent("2026-12-05T18:18:52", now), true)
-    expect("episode added 29 days ago", HomeRows.isRecent("2026-11-13T23:31:24", now), true)
-    expect("episode added 31 days ago", HomeRows.isRecent("2026-11-11T18:45:11", now), false)
-    // The real junk that padded the row: a 2024 post edited in late 2026.
-    expect("2-year-old pack re-upload", HomeRows.isRecent("2026-11-11T18:45:11", now), false)
-    expect("unreadable stamp keeps the card", HomeRows.isRecent("garbage", now), true)
-    expect("stamp ahead of the device clock", HomeRows.isRecent("2026-12-20T10:00:00", now), true)
-
-    println("== live AnimeDubHindi cards (2026-12-09) ==")
-    // Real stamps from the site: the two rows used to be identical.
-    expect(
-        "The Detective is Already Dead S2 -> release only",
-        HomeRows.gotNewEpisode("2026-12-09T17:53:06", "2026-12-09T17:53:17"),
-        false,
-    )
-    expect(
-        "JoJo S6 (same day, 7h later) -> release",
-        HomeRows.gotNewEpisode("2026-12-04T13:55:37", "2026-12-04T21:18:20"),
-        false,
-    )
-    expect(
-        "Oggy S3-9 (same day, 4h later) -> release",
-        HomeRows.gotNewEpisode("2026-12-05T13:31:57", "2026-12-05T18:18:52"),
-        false,
-    )
-    expect(
-        "Attack on Titan S4 (Nov 9 post, Nov 13 update) -> episode",
-        HomeRows.gotNewEpisode("2026-11-09T22:49:18", "2026-11-13T23:31:24"),
+        "a recent release with a later episode is NOT only in New Episodes",
+        ids(split(live).releases).contains(1),
         true,
     )
     expect(
-        "Overgeared (41h later) -> new episode",
-        HomeRows.gotNewEpisode("2026-11-29T20:23:26", "2026-12-01T13:31:19"),
+        "a brand-new anime IS in both rows (its first episode is its newest)",
+        ids(split(live).releases).contains(2) && ids(split(live).episodes).contains(2),
         true,
+    )
+    expect(
+        "rows may overlap — no card is removed from either",
+        ids(split(live).episodes).size,
+        3,
+    )
+
+    println("== the release row ignores episode stamps entirely ==")
+    // Same release dates, episodes swapped: the release row must not move.
+    val a = cards(
+        Card(10, "2026-12-10T10:00:00", "2026-12-10T10:05:00"),
+        Card(11, "2026-12-11T10:00:00", "2026-12-11T10:05:00"),
+        Card(12, "2026-12-12T10:00:00", "2026-12-01T10:05:00"),
+    )
+    val b = cards(
+        Card(10, "2026-12-10T10:00:00", "2026-12-14T10:05:00"),
+        Card(11, "2026-12-11T10:00:00", "2026-12-14T10:06:00"),
+        Card(12, "2026-12-12T10:00:00", "2026-12-14T10:07:00"),
+    )
+    expect("release order does not change with episode stamps", ids(split(a).releases), ids(split(b).releases))
+    expect("episode order does follow episode stamps", ids(split(a).episodes) != ids(split(b).episodes), true)
+
+    println("== caps and order ==")
+    expect("release row is capped", split(live, releaseCount = 1).releases.size, 1)
+    expect("episode row is capped", split(live, episodeCount = 2).episodes.size, 2)
+    expect("no releases wanted -> empty", split(live, releaseCount = 0).releases, emptyList<Card>())
+    expect("no episodes wanted -> empty", split(live, episodeCount = 0).episodes, emptyList<Card>())
+    expect("empty page -> both empty", split(emptyList()).let { it.releases.isEmpty() && it.episodes.isEmpty() }, true)
+    expect("one card -> in both rows", split(cards(live[0])).let { it.releases.size == 1 && it.episodes.size == 1 }, true)
+
+    println("== a tie is decided the same way every time ==")
+    val tie = cards(
+        Card(21, "2026-12-12T10:00:00", "2026-12-12T10:00:00"),
+        Card(22, "2026-12-12T10:00:00", "2026-12-12T10:00:00"),
+        Card(20, "2026-12-12T10:00:00", "2026-12-12T10:00:00"),
+    )
+    expect("release tie -> id order", ids(split(tie).releases), listOf(20, 21, 22))
+    expect("episode tie -> id order", ids(split(tie).episodes), listOf(20, 21, 22))
+
+    println("== a stamp that does not parse keeps its card, at the bottom ==")
+    val junk = cards(
+        Card(31, "garbage", "2026-12-12T10:00:00"),
+        Card(32, "2026-12-13T10:00:00", ""),
+        Card(33, "2026-12-11T10:00:00", "2026-12-11T10:00:00"),
+    )
+    expect("unreadable release stamp sorts last", ids(split(junk).releases), listOf(32, 33, 31))
+    expect("missing episode stamp sorts last", ids(split(junk).episodes), listOf(31, 33, 32))
+
+    println("== live AnimeDubHindi stamps (2026-12-14) ==")
+    // The site's own post stamps: the episode page of Classroom S4 moved on
+    // 2026-12-13 while the anime post still says 2026-12-01.
+    val adh = cards(
+        Card(101, "2026-12-14T13:32:40", "2026-12-14T14:22:49"), // Slime movie
+        Card(102, "2026-12-13T20:25:58", "2026-12-13T22:50:55"), // Overgeared
+        Card(103, "2026-12-01T13:16:34", "2026-12-13T21:37:32"), // Classroom S4
+        Card(104, "2026-12-13T19:52:26", "2026-12-13T19:51:57"), // Timid Noble Girl
+    )
+    expect(
+        "ADH: releases by post date",
+        ids(split(adh, releaseCount = 3).releases),
+        listOf(101, 102, 104),
+    )
+    expect(
+        "ADH: Classroom S4 is a new EPISODE, not a new release",
+        ids(split(adh, releaseCount = 3).releases).contains(103),
+        false,
+    )
+    expect(
+        "ADH: Classroom S4 heads the episode row",
+        ids(split(adh).episodes).take(2),
+        listOf(101, 102),
+    )
+    expect(
+        "ADH: episode order is by episode stamp",
+        ids(split(adh).episodes),
+        listOf(101, 102, 103, 104),
     )
 
     println()

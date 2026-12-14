@@ -4,12 +4,15 @@ import kotlinx.serialization.builtins.ListSerializer
 import me.desidubanime.tv.data.api.Api
 import me.desidubanime.tv.data.api.Network
 import me.desidubanime.tv.data.model.AdhEpisodePage
+import me.desidubanime.tv.data.model.AdhEpisodeStamp
 import me.desidubanime.tv.data.model.AdhInfo
 import me.desidubanime.tv.data.model.AdhPost
 import me.desidubanime.tv.data.model.HubEpisode
 import me.desidubanime.tv.data.model.HubLink
+import me.desidubanime.tv.data.model.episodePageSlug
 import me.desidubanime.tv.data.settings.AppSettings
 import me.desidubanime.tv.util.Titles
+import kotlinx.serialization.Serializable
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.jsoup.Jsoup
@@ -133,6 +136,59 @@ class AdhScraper(private val settings: AppSettings) {
     }
 
     // ---- adhlinks episode page ----
+
+    /**
+     * WHEN each anime's newest episode landed — one small request.
+     *
+     * The adhlinks host is its own WordPress site with one post per episode
+     * page, so its REST list answers "which episode page changed last, and
+     * when" for the whole site at once. That is the only honest episode time
+     * on the ADH side: the anime post on the main site is NOT bumped when an
+     * episode is added (see [AdhEpisodeStamp]).
+     *
+     * [anyEpisodePageUrl] is any episode page URL already in hand (a post's
+     * content carries one); its host is where the list is asked from. Not a
+     * constant: the episode host rotates with the ADH domain.
+     *
+     * Fails to an empty list — the caller then keeps its previous stamps, so a
+     * flaky request can only leave the row as it was, never empty it.
+     */
+    suspend fun episodeStamps(
+        anyEpisodePageUrl: String,
+        limit: Int = 100,
+        client: OkHttpClient = Network.feed,
+    ): List<AdhEpisodeStamp> {
+        val base = anyEpisodePageUrl.substringBefore("/episode/")
+        if (base.isBlank()) return emptyList()
+        return try {
+            val body = get(
+                client,
+                "$base/wp-json/wp/v2/posts?per_page=$limit&orderby=modified&order=desc" +
+                    "&_fields=id,date,modified,link",
+            )
+            Network.json.decodeFromString(ListSerializer(AdhEpisodePost.serializer()), body)
+                .mapNotNull { p ->
+                    val slug = episodePageSlug(p.link)
+                    if (slug.isBlank() || p.modified.isBlank()) null
+                    else AdhEpisodeStamp(slug, p.modified)
+                }
+        } catch (e: Exception) {
+            me.desidubanime.tv.data.DebugLog.log(
+                "ADH-scrape",
+                "episode stamps unreadable (${e.javaClass.simpleName}: ${e.message})",
+            )
+            emptyList()
+        }
+    }
+
+    /** One adhlinks post, narrowed to the fields the stamps need. */
+    @Serializable
+    private data class AdhEpisodePost(
+        val id: Int = 0,
+        val date: String = "",
+        val modified: String = "",
+        val link: String = "",
+    )
 
     /**
      * Parse an adhlinks page. TWO layouts exist side by side (the site is

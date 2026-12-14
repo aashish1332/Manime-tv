@@ -24,8 +24,9 @@ data class Anime(
      */
     val upcoming: Boolean = false,
     /**
-     * When this anime's newest episode landed (the newest source post stamp).
-     * Set on home-feed entries; drives NEW EPISODE badges.
+     * When this anime's newest EPISODE was uploaded — the adhlinks episode-page
+     * stamp on ADH, the post `modified` stamp on T4A. Set on home-feed entries;
+     * drives NEW EPISODE badges and the New Episodes row.
      */
     val latestEpisodeAt: String = "",
     /**
@@ -42,9 +43,9 @@ data class Anime(
 
 /** Sections shown on the home screen. */
 data class HomeFeed(
-    /** Anime ordered by when their newest episode was uploaded. */
+    /** Newest episode uploads, any anime, newest first. May repeat a release. */
     val newEpisodes: List<Anime>,
-    /** Recently added anime (new releases), newest first. */
+    /** Newest anime releases (FIRST upload), newest first. */
     val newReleases: List<Anime>,
     /** Everything we know about, most recently updated first. */
     val all: List<Anime>,

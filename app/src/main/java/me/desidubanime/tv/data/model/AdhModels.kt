@@ -36,6 +36,33 @@ data class AdhInfo(
     val displayTitle: String get() = if (season > 1) "$titleBase Season $season" else titleBase
 }
 
+/**
+ * When one anime's episode page was last given an episode.
+ *
+ * ADH's own post does NOT move when an episode lands — measured live
+ * 2026-12-14: Classroom of the Elite S4 was posted 2026-12-01 and still says
+ * modified 2026-12-01, while its adhlinks page already had episodes up to
+ * 2026-12-12. The adhlinks host is a SECOND WordPress site that carries one
+ * post per episode page, and THAT post's [modifiedAt] does move (12-13). So
+ * "when was the newest episode uploaded" is answerable, and it is this.
+ */
+data class AdhEpisodeStamp(
+    /** Episode-page slug, e.g. "classroom-of-the-elite-s4". */
+    val episodeSlug: String,
+    /** Last episode upload on that page ("2026-12-13T21:37:32"). */
+    val modifiedAt: String,
+)
+
+/**
+ * "https://new.adhlinks.com/episode/classroom-of-the-elite-s4/" ->
+ * "classroom-of-the-elite-s4".
+ *
+ * The episode host rotates with the ADH domain, so the URL is never compared
+ * whole — the slug is the part both sites agree on.
+ */
+fun episodePageSlug(url: String): String =
+    url.substringBefore('#').substringBefore('?').trimEnd('/').substringAfterLast('/')
+
 /** Which site a hub link was scraped from — both carry HubCloud, GDFlix, … */
 enum class LinkSource(val label: String) {
     ADH("ADH"),

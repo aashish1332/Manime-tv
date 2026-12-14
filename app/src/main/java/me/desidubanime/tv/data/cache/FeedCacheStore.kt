@@ -190,7 +190,10 @@ class FeedCacheStore(context: Context) {
          * Version 7 moves an episode to a LATER DAY than the post: a show that
          * was finished on its posting day belongs to New Releases, and rows
          * from version 6 put those brand-new shows in New Episodes.
+         * Version 8 builds each row from its own date — New Releases from the
+         * anime's first upload, New Episodes from the newest episode — so the
+         * rows may share a card. Version 7's rows were disjoint and swapped.
          */
-        const val CACHE_VERSION = 7
+        const val CACHE_VERSION = 8
     }
 }
