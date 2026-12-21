@@ -129,7 +129,7 @@ class AdhScraper(private val settings: AppSettings) {
         limit: Int = 100,
         client: OkHttpClient = Network.feed,
     ): List<AdhEpisodeStamp> {
-        val base = anyEpisodePageUrl.substringBefore("/episode/")
+        val base = episodeApiBase(anyEpisodePageUrl)
         if (base.isBlank()) return emptyList()
         return try {
             val body = get(
@@ -345,6 +345,21 @@ class AdhScraper(private val settings: AppSettings) {
                 episodesUrl = episodesUrl,
             )
         }
+
+        /**
+         * The origin (scheme://host) of any adhlinks page URL — the host that
+         * serves the episode list.
+         *
+         * A post's link is a SERIES page (/episode/<slug>/) or a MOVIE page
+         * (/movie/<slug>/); both live on the same episode host. The old code
+         * cut the URL at "/episode/", so a movie URL passed through WHOLE and
+         * the REST request went to .../movie/<slug>/wp-json/... (404). Every
+         * stamp lookup then failed, [recencyStamp] fell back to ADH's own post
+         * date, and New Episodes came out as the same list as New Releases
+         * (measured 2026-12-14, the day the Slime movie was the newest post).
+         */
+        fun episodeApiBase(url: String): String =
+            Regex("""^https?://[^/?#]+""", RegexOption.IGNORE_CASE).find(url.trim())?.value.orEmpty()
 
         /** True for a movie page — one file set, no episode headings. */
         private fun isMoviePage(url: String): Boolean =

@@ -934,9 +934,15 @@ class AnimeRepository(
      * the New Episodes row as it already was, never empty it.
      */
     private suspend fun loadAdhEpisodeStamps(posts: List<AdhInfo>) {
+        // Prefer a series page URL: a movie post is the newest post on some
+        // days (2026-12-14: the Slime movie) and its /movie/ URL is a valid
+        // page on the same host, but an /episode/ URL is the shape this host
+        // has always answered.
         val pageUrl = posts.firstNotNullOfOrNull { p ->
-            p.episodesUrl.takeIf { it.isNotBlank() }
-        } ?: return
+                p.episodesUrl.takeIf { it.isNotBlank() && !it.contains("/movie/", ignoreCase = true) }
+            }
+            ?: posts.firstNotNullOfOrNull { p -> p.episodesUrl.takeIf { it.isNotBlank() } }
+            ?: return
         val stamps = runCatching { adh.episodeStamps(pageUrl) }.getOrDefault(emptyList())
         if (stamps.isEmpty()) return
         adhEpisodeStamps = stamps.associate { it.episodeSlug to it.modifiedAt }
@@ -984,7 +990,7 @@ class AnimeRepository(
             all.map { it.copy(latestEpisodeAt = recencyStamp(it), publishedAt = releaseStamp(it)) }
         }
         all = withContext(mergeLane) { all.sortedWith(ALL_ORDER) }
-        // Each card goes to exactly ONE row (see [buildRows]).
+        // Each row is built from its own date; a card may sit in both (see [buildRows]).
         val rows = buildRows(all)
         val feed = HomeFeed(
             newEpisodes = rows.episodes,

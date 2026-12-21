@@ -7,8 +7,7 @@ import java.io.File
 
 /**
  * Runs the REAL ADH episode-page parser ([AdhScraper.parsePage]) over saved
- * pages: a `/movie/` page and a `/episode/` page, both straight from the live
- * site.
+ * pages: `/movie/` pages and a `/episode/` page, straight from the live site.
  *
  *   gradlew.bat --init-script tools/search_check/check.init.gradle :app:adhParseCheck
  *
@@ -16,6 +15,15 @@ import java.io.File
  * heading, so it used to parse as ZERO episodes and the card was pruned as
  * "nothing to play". A series page must still parse as many episodes, so this
  * checks both.
+ *
+ * The six movie posts seen in the newest ADH posts on 2026-12-14 are checked
+ * from tools/probe/adh_movies/<id>.json + <id>.html when present: each post
+ * must make a card and parse as exactly ONE episode with links.
+ *
+ * Also checks [AdhScraper.episodeApiBase]: a movie URL must still resolve to
+ * the episode host. The old cut at "/episode/" left a movie URL whole, so the
+ * REST request 404ed, every card fell back to ADH's post date, and New
+ * Episodes came out as the same list as New Releases.
  *
  * Fixtures are tools/probe/adh_movie.html and tools/probe/adh_series.html
  * (override with $ADH_MOVIE_HTML / $ADH_SERIES_HTML).
@@ -38,6 +46,9 @@ private const val MOVIE_URL =
 private const val SERIES_URL =
     "https://new.adhlinks.com/episode/classroom-of-the-elite-s4/"
 
+/** The six ADH movie posts of 2026-12-14, in the order they were reported. */
+private val SIX_MOVIES = listOf(4001, 4010, 4011, 4009, 4008, 3866)
+
 fun main() {
     val movieFile = File(System.getenv("ADH_MOVIE_HTML") ?: "tools/probe/adh_movie.html")
     val seriesFile = File(System.getenv("ADH_SERIES_HTML") ?: "tools/probe/adh_series.html")
@@ -45,6 +56,24 @@ fun main() {
         println("SKIP — fixtures not found (${movieFile.path}, ${seriesFile.path})")
         return
     }
+
+    println("== the episode host is found from any adhlinks page URL ==")
+    check(
+        "episode URL -> its origin",
+        AdhScraper.episodeApiBase(SERIES_URL) == "https://new.adhlinks.com",
+        AdhScraper.episodeApiBase(SERIES_URL),
+    )
+    check(
+        "movie URL -> its origin (was the full /movie/ URL before)",
+        AdhScraper.episodeApiBase(MOVIE_URL) == "https://new.adhlinks.com",
+        AdhScraper.episodeApiBase(MOVIE_URL),
+    )
+    check("blank URL -> empty", AdhScraper.episodeApiBase("").isEmpty(), AdhScraper.episodeApiBase(""))
+    check(
+        "no scheme -> empty",
+        AdhScraper.episodeApiBase("/episode/x/").isEmpty(),
+        AdhScraper.episodeApiBase("/episode/x/"),
+    )
 
     println("== a /movie/ page is ONE episode (the Slime movie) ==")
     val movie = AdhScraper.parsePage(movieFile.readText(), MOVIE_URL)
@@ -99,6 +128,41 @@ fun main() {
     } else {
         println("  skip  post fixture missing: ${postFile.path}")
     }
+
+    println("== all six 2026-12-14 movie posts make a card and ONE playable episode ==")
+    val json = Json { ignoreUnknownKeys = true }
+    var seen = 0
+    for (id in SIX_MOVIES) {
+        val post = File("tools/probe/adh_movies/$id.json")
+        val html = File("tools/probe/adh_movies/$id.html")
+        if (!post.exists() || !html.exists()) {
+            println("  skip  movie fixture missing: $id")
+            continue
+        }
+        seen++
+        val info = AdhScraper.infoOf(json.decodeFromString(AdhPost.serializer(), post.readText()))
+        check("$id: post yields a card", info != null)
+        check(
+            "$id: card points at a /movie/ page",
+            info?.episodesUrl?.contains("/movie/") == true,
+            info?.episodesUrl.orEmpty(),
+        )
+        check(
+            "$id: card keeps the post date",
+            info != null && info.date == json.decodeFromString(AdhPost.serializer(), post.readText()).date,
+        )
+        val page = info?.let { AdhScraper.parsePage(html.readText(), it.episodesUrl) }
+        val eps = page?.episodes.orEmpty()
+        check("$id: parses at all", eps.isNotEmpty(), "0 episodes")
+        check("$id: exactly one episode", eps.size == 1, "${eps.size} episodes")
+        check("$id: numbered 1", eps.firstOrNull()?.number == 1, "${eps.firstOrNull()?.number}")
+        val l = eps.firstOrNull()?.links.orEmpty()
+        check("$id: has file links", l.isNotEmpty(), "0 links")
+        check("$id: HubCloud present", l.any { it.hoster == "HubCloud" }, l.map { it.hoster }.toString())
+        println("   $id: ${info?.displayTitle} -> ${l.size} links " + l.map { "${it.hoster} ${it.quality}" }.distinct().take(4))
+    }
+    if (seen == 0) println("  skip  no movie fixtures found in tools/probe/adh_movies/")
+    else check("all six movies were checked", seen == SIX_MOVIES.size, "$seen of ${SIX_MOVIES.size}")
 
     println("== an empty page is still empty (not a fake episode) ==")
     val empty = AdhScraper.parsePage("<html><body><p>no files here</p></body></html>", MOVIE_URL)
