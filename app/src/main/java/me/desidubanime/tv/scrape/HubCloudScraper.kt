@@ -2,6 +2,8 @@ package me.desidubanime.tv.scrape
 
 import me.desidubanime.tv.data.api.Api
 import me.desidubanime.tv.data.model.Playable
+import me.desidubanime.tv.data.model.StreamCandidate
+import me.desidubanime.tv.data.model.streamLabelOf
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.jsoup.Jsoup
@@ -61,8 +63,18 @@ object HubCloudResolver {
         .followSslRedirects(true)
         .build()
 
-    fun resolve(driveUrl: String): Playable.Stream? {
-        val drive = get(driveUrl) ?: return null
+    /** The first alive direct link in priority order (the old single result). */
+    fun resolve(driveUrl: String): Playable.Stream? =
+        resolveCandidates(driveUrl).firstOrNull()?.toStream()
+
+    /**
+     * EVERY alive direct link on this hub page — pixel drain, R2/FSL, pixel
+     * redirect, Buzz — in the same priority order as [resolve]. The player
+     * speed-tests them and plays the fastest; [resolve] still returns the
+     * first one for every other caller.
+     */
+    fun resolveCandidates(driveUrl: String): List<StreamCandidate> {
+        val drive = get(driveUrl) ?: return emptyList()
         // Three layouts seen live; the "#download" anchor is what CloudStream's
         // production extractor uses, so try it FIRST, then the legacy JS vars:
         //   1. <a id="download" href="…hubcloud.php…">   (current)
@@ -76,8 +88,8 @@ object HubCloudResolver {
             ?: Regex("""var\s+url\s*=\s*'([^']+)'""").find(drive)?.groupValues?.get(1)
             ?: Regex("""href="([^"]*hubcloud\.php[^"]*)"""", RegexOption.IGNORE_CASE)
                 .find(drive)?.groupValues?.get(1)
-            ?: return null
-        val hub = get(hubUrl, referer = driveUrl) ?: return null
+            ?: return emptyList()
+        val hub = get(hubUrl, referer = driveUrl) ?: return emptyList()
         val hubDoc = Jsoup.parse(hub, hubUrl)
 
         // Candidates in preference order. The real pixeldrain link is set by
@@ -120,9 +132,20 @@ object HubCloudResolver {
             }
         }.distinct()
 
-        // Probe each candidate; skip ZIP archives and error pages.
-        val url = candidates.firstOrNull { servesVideo(it) && !isZip(it) } ?: return null
-        return Playable.Stream(
+        // Probe each candidate; skip ZIP archives and error pages. Keep every
+        // alive one (capped) so the player can play the fastest, not only the
+        // first; probing stops once the cap is reached.
+        val alive = ArrayList<StreamCandidate>()
+        for (url in candidates.filterNot { isZip(it) }.take(MAX_HUB_PROBES)) {
+            if (alive.size >= MAX_CANDIDATES) break
+            if (servesVideo(url)) alive.add(candidateFor(url))
+        }
+        return alive
+    }
+
+    /** The headers [resolve] has always sent for a direct link. */
+    private fun candidateFor(url: String): StreamCandidate =
+        StreamCandidate(
             url = url,
             headers = buildMap {
                 put("User-Agent", Api.USER_AGENT)
@@ -132,8 +155,8 @@ object HubCloudResolver {
                     ?.let { put("Referer", "$it/") }
             },
             isHls = false,
+            label = streamLabelOf(url),
         )
-    }
 
     /** Client that stops at the FIRST response so custom headers are visible. */
     private val noRedirectClient by lazy {
@@ -293,6 +316,12 @@ object HubCloudResolver {
     }
 
     private const val MIN_STREAM_BYTES = 100_000L
+
+    /** At most this many alive links are returned for the speed test. */
+    private const val MAX_CANDIDATES = 4
+
+    /** At most this many candidate URLs are liveness-probed (dead links cost time). */
+    private const val MAX_HUB_PROBES = 6
 
     private fun get(url: String, referer: String? = null): String? = try {
         val req = Request.Builder()

@@ -7,6 +7,8 @@ import kotlinx.coroutines.withContext
 import me.desidubanime.tv.data.DebugLog
 import me.desidubanime.tv.data.api.Api
 import me.desidubanime.tv.data.model.Playable
+import me.desidubanime.tv.data.model.StreamCandidate
+import me.desidubanime.tv.data.model.toCandidate
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.jsoup.Jsoup
@@ -195,7 +197,23 @@ object FileHostResolver {
         hoster: String,
         budgetMs: Long = DEFAULT_BUDGET_MS,
         browser: Browser? = null,
-    ): Playable.Stream? = withContext(Dispatchers.IO) {
+    ): Playable.Stream? = resolveCandidates(pageUrl, hoster, budgetMs, browser)
+        .firstOrNull()?.toStream()
+
+    /**
+     * EVERY alive direct stream link found during the same resolve pass.
+     *
+     * Same flow, same budgets, same liveness probes as [resolve]; the only
+     * difference is that links are collected instead of stopping at the first
+     * one. The player speed-tests them at play time and plays the fastest;
+     * [resolve] still returns the first one for every other caller.
+     */
+    suspend fun resolveCandidates(
+        pageUrl: String,
+        hoster: String,
+        budgetMs: Long = DEFAULT_BUDGET_MS,
+        browser: Browser? = null,
+    ): List<StreamCandidate> = withContext(Dispatchers.IO) {
         val deadline = System.currentTimeMillis() + budgetMs
         // A HOST ALREADY PROVEN UNREACHABLE MUST COST NOTHING. Without this the
         // first caller pays the origin probe (seconds) and every caller behind
@@ -204,7 +222,7 @@ object FileHostResolver {
         // source of truth for that verdict, so this is the only check needed.
         if (isDown(hoster)) {
             DebugLog.log("resolve", "$hoster is marked down — failing out immediately")
-            return@withContext null
+            return@withContext emptyList()
         }
         DebugLog.log("resolve", "$hoster start budget=${budgetMs}ms ${short(pageUrl)}")
         DebugLog.log("resolve", "Browser available: ${browser != null}")
@@ -216,7 +234,7 @@ object FileHostResolver {
             val real = unwrap(pageUrl)
             if (real != pageUrl && real.startsWith("http") && msLeft(deadline) >= 1_000L) {
                 DebugLog.log("resolve", "unwrapped -> ${short(real)}")
-                return@withContext resolve(real, hosterFromUrl(real, hoster), msLeft(deadline), browser)
+                return@withContext resolveCandidates(real, hosterFromUrl(real, hoster), msLeft(deadline), browser)
             }
         }
         // ToonWorld4All wraps every link in an OPAQUE /redirect/<hex> token and
@@ -254,12 +272,17 @@ object FileHostResolver {
         // ads, send back the page you reached (the second QR / relay).
         if (pageUrl.contains("/redirect/", ignoreCase = true)) {
             DebugLog.log("resolve", "T4A token row — phone unlock only, no automatic check")
-            return@withContext null
+            return@withContext emptyList()
         }
         if (hoster.equals("HubCloud", ignoreCase = true)) {
-            runCatching { HubCloudResolver.resolve(pageUrl) }.getOrNull()?.let {
-                DebugLog.log("resolve", "HubCloud OK -> ${short(it.url)}")
-                return@withContext it
+            val hc = runCatching { HubCloudResolver.resolveCandidates(pageUrl) }
+                .getOrDefault(emptyList())
+            if (hc.isNotEmpty()) {
+                DebugLog.log(
+                    "resolve",
+                    "HubCloud OK -> ${hc.size} link(s): " + hc.joinToString { "${it.label}:${short(it.url)}" },
+                )
+                return@withContext hc
             }
             DebugLog.log("resolve", "HubCloud resolver found nothing, trying generic")
         }
@@ -271,7 +294,7 @@ object FileHostResolver {
             try {
                 kotlinx.coroutines.withTimeoutOrNull(15_000L) { dotflixResolve(pageUrl) }?.let {
                     DebugLog.log("resolve", "Dotflix OK -> ${short(it.url)}")
-                    return@withContext it
+                    return@withContext listOf(it.toCandidate())
                 }
             } catch (e: Exception) {
                 DebugLog.log("resolve", "Dotflix crashed: ${e.message}")
@@ -318,7 +341,7 @@ object FileHostResolver {
                 DebugLog.log("resolve", "GDFlix: mint stage took ${System.currentTimeMillis() - gdStart}ms")
                 mint?.stream?.let {
                     DebugLog.log("resolve", "GDFlix instant OK -> ${short(it.url)}")
-                    return@withContext it
+                    return@withContext listOf(it.toCandidate())
                 }
                 if (mint?.removed == true) {
                     // The upload is GONE (site's own "file no longer
@@ -326,15 +349,19 @@ object FileHostResolver {
                     // No browser session can bring it back, so the 15-60s
                     // WebView pass below would only be dead waiting.
                     DebugLog.log("resolve", "GDFlix: upload removed site-side — not worth a browser pass")
-                    return@withContext null
+                    return@withContext emptyList()
                 }
             }
             try {
                 val plainBudget = msLeft(deadline).coerceAtMost(8_000L)
                 if (plainBudget >= 1_000L) {
-                    kotlinx.coroutines.withTimeoutOrNull(plainBudget) { gdflixPlainHttp(pageUrl) }?.let {
-                        DebugLog.log("resolve", "GDFlix plain-HTTP OK -> ${short(it.url)}")
-                        return@withContext it
+                    val plain = kotlinx.coroutines.withTimeoutOrNull(plainBudget) { gdflixPlainHttp(pageUrl) }
+                    if (!plain.isNullOrEmpty()) {
+                        DebugLog.log(
+                            "resolve",
+                            "GDFlix plain-HTTP OK -> " + plain.joinToString { "${it.label}:${short(it.url)}" },
+                        )
+                        return@withContext plain
                     }
                 }
             } catch (e: Exception) {
@@ -353,7 +380,7 @@ object FileHostResolver {
                     }.getOrNull()
                     if (direct != null) {
                         DebugLog.log("resolve", "GDFlix browser captured: ${short(direct)}")
-                        return@withContext stream(direct, browser)
+                        return@withContext listOf(stream(direct, browser).toCandidate())
                     }
                     DebugLog.log("resolve", "GDFlix browser captured nothing")
                 } else {
@@ -413,7 +440,7 @@ object FileHostResolver {
             if (apiBudget >= 1_000L) {
                 kotlinx.coroutines.withTimeoutOrNull(apiBudget) { filepressApi(filepressPageUrl) }?.let {
                     DebugLog.log("resolve", "FilePress API OK -> ${short(it.url)}")
-                    return@withContext it
+                    return@withContext listOf(it.toCandidate())
                 }
             }
             // The old `api.filebee.xyz` fallback is GONE, not merely last: that
@@ -427,16 +454,20 @@ object FileHostResolver {
         }
         // 1. Plain HTTP. Cheap, and enough for any host that isn't gated.
         if (!skipPlainCrawl) {
-            crawl(pageUrl, deadline, browser = null)?.let {
-                DebugLog.log("resolve", "plain-HTTP OK -> ${short(it.url)}")
-                return@withContext it
+            val found = crawl(pageUrl, deadline, browser = null)
+            if (found.isNotEmpty()) {
+                DebugLog.log(
+                    "resolve",
+                    "plain-HTTP OK -> " + found.joinToString { "${it.label}:${short(it.url)}" },
+                )
+                return@withContext found
             }
         } else {
             DebugLog.log("resolve", "skip plain HTTP crawl for FilePress/FileBee (SPA)")
         }
         if (browser == null) {
             DebugLog.log("resolve", "plain-HTTP failed, no browser allowed -> give up")
-            return@withContext null
+            return@withContext emptyList()
         }
 
 
@@ -463,15 +494,16 @@ object FileHostResolver {
                 val verdict = probe(direct, browser, deadline)
                 DebugLog.log("resolve", "captured ${short(direct)} probe=$verdict")
                 if (verdict == Verdict.FILE) {
-                    return@withContext stream(direct, browser)
+                    return@withContext listOf(stream(direct, browser).toCandidate())
                 }
                 // A JSON/HTML answer means the captured URL is an envelope
                 // (FilePress hands back its real link inside JSON) — crawl it
                 // rather than throwing the whole attempt away.
                 if (verdict == Verdict.PAGE) {
-                    crawl(direct, deadline, browser)?.let {
-                        DebugLog.log("resolve", "envelope -> ${short(it.url)}")
-                        return@withContext it
+                    val found = crawl(direct, deadline, browser)
+                    if (found.isNotEmpty()) {
+                        DebugLog.log("resolve", "envelope -> " + found.joinToString { "${it.label}:${short(it.url)}" })
+                        return@withContext found
                     }
                 }
             } else {
@@ -484,11 +516,15 @@ object FileHostResolver {
         left = deadline - System.currentTimeMillis()
         if (left < MIN_BROWSER_MS) {
             DebugLog.log("resolve", "out of budget -> give up")
-            return@withContext null
+            return@withContext emptyList()
         }
         DebugLog.log("resolve", "re-crawl with cleared cookies (${left}ms left)")
-        crawl(pageUrl, deadline, browser).also {
-            DebugLog.log("resolve", if (it == null) "re-crawl found nothing" else "re-crawl OK -> ${short(it.url)}")
+        return@withContext crawl(pageUrl, deadline, browser).also {
+            DebugLog.log(
+                "resolve",
+                if (it.isEmpty()) "re-crawl found nothing"
+                else "re-crawl OK -> " + it.joinToString { c -> "${c.label}:${short(c.url)}" },
+            )
         }
     }
 
@@ -659,7 +695,7 @@ object FileHostResolver {
         null
     }
 
-    private suspend fun gdflixPlainHttp(pageUrl: String): Playable.Stream? = withContext(Dispatchers.IO) {
+    private suspend fun gdflixPlainHttp(pageUrl: String): List<StreamCandidate> = withContext(Dispatchers.IO) {
         val noRedirects = probeClient.newBuilder()
             .followRedirects(false)
             .followSslRedirects(false)
@@ -688,15 +724,15 @@ object FileHostResolver {
                 if (body != null) break
             }
         } catch (e: Exception) {
-            return@withContext null
+            return@withContext emptyList()
         }
         val html = body ?: run {
             DebugLog.log("gdflix", "no body fetched (redirect chain exhausted), aborting plain-HTTP")
-            return@withContext null
+            return@withContext emptyList()
         }
         if (looksLikeChallenge(html)) {
             DebugLog.log("gdflix", "Cloudflare challenge detected, plain-HTTP aborting")
-            return@withContext null
+            return@withContext emptyList()
         }
         DebugLog.log("gdflix", "page fetched (${html.length}b) url=${short(current)}")
 
@@ -852,14 +888,16 @@ object FileHostResolver {
             }
             finalCandidates.add(cand)
         }
+        val alive = ArrayList<StreamCandidate>()
         for (cand in finalCandidates.distinct()) {
+            if (alive.size >= MAX_STREAM_CANDIDATES) break
             val v = verdictOf(cand, browser = null, method = "GET", ranged = true)
                 ?: verdictOf(cand, browser = null, method = "GET", ranged = false)
                 ?: Verdict.DEAD
             DebugLog.log("gdflix", "$v ${short(cand)}")
-            if (v == Verdict.FILE) return@withContext stream(cand, browser = null)
+            if (v == Verdict.FILE) alive.add(stream(cand, browser = null).toCandidate())
         }
-        null
+        alive
     }
 
     /**
@@ -915,17 +953,17 @@ object FileHostResolver {
      * the real link is usually one of the first page's own buttons, so a
      * depth-first walk wastes the budget deep inside the first dead mirror.
      */
-    private suspend fun crawl(startUrl: String, deadline: Long, browser: Browser?): Playable.Stream? {
+    private suspend fun crawl(startUrl: String, deadline: Long, browser: Browser?): List<StreamCandidate> {
         var frontier = listOf(startUrl)
         // Every URL already fetched OR probed. Without this the same dead
         // mirror, linked from two pages, burns the budget twice.
         val visited = HashSet<String>()
         for (depth in 0..MAX_DEPTH) {
-            if (System.currentTimeMillis() >= deadline) return null
+            if (System.currentTimeMillis() >= deadline) return emptyList()
             val nextFrontier = ArrayList<String>()
             for (pageUrl in frontier) {
                 if (!visited.add(pageUrl)) continue
-                if (System.currentTimeMillis() >= deadline) return null
+                if (System.currentTimeMillis() >= deadline) return emptyList()
                 val html = fetchPage(pageUrl, deadline, browser) ?: continue
                 // A frontier URL that is itself a WRAPPER (dl.php?link=…,
                 // st?api=…&url=…) carries the real target in its query —
@@ -937,16 +975,16 @@ object FileHostResolver {
                     .take(MAX_CANDIDATES)
                 if (candidates.isEmpty()) continue
                 visited.addAll(candidates)
-                val (stream, pages) = probeAll(candidates, deadline, browser)
-                if (stream != null) return stream
+                val (files, pages) = probeAll(candidates, deadline, browser)
+                if (files.isNotEmpty()) return files
                 // Descending re-fetches these, so let them back through.
                 visited.removeAll(pages.toSet())
                 nextFrontier += pages
             }
-            if (nextFrontier.isEmpty()) return null
+            if (nextFrontier.isEmpty()) return emptyList()
             frontier = nextFrontier
         }
-        return null
+        return emptyList()
     }
 
     /**
@@ -975,7 +1013,7 @@ object FileHostResolver {
         candidates: List<String>,
         deadline: Long,
         browser: Browser?,
-    ): Pair<Playable.Stream?, List<String>> = coroutineScope {
+    ): Pair<List<StreamCandidate>, List<String>> = coroutineScope {
         val pages = ArrayList<String>()
         for (batch in candidates.chunked(PROBE_PARALLELISM)) {
             val left = deadline - System.currentTimeMillis()
@@ -990,21 +1028,22 @@ object FileHostResolver {
                         ?: Verdict.DEAD
                 }
             }
+            val files = ArrayList<StreamCandidate>()
             for ((url, deferred) in results) {
                 val verdict = deferred.await()
                 DebugLog.log("probe", "$verdict ${short(url)}")
                 when (verdict) {
-                    Verdict.FILE -> {
-                        // Cancel the rest of this batch: we have a winner.
-                        results.forEach { it.second.cancel() }
-                        return@coroutineScope stream(url, browser) to pages
-                    }
+                    Verdict.FILE ->
+                        if (files.size < MAX_STREAM_CANDIDATES) files.add(stream(url, browser).toCandidate())
                     Verdict.PAGE -> pages.add(url)
                     Verdict.DEAD -> Unit
                 }
             }
+            // Keep every FILE of this batch (same parallel probes, no extra
+            // requests) and stop here: the caller speed-tests them.
+            if (files.isNotEmpty()) return@coroutineScope files to pages
         }
-        null to pages
+        emptyList<StreamCandidate>() to pages
     }
 
     private enum class Verdict { FILE, PAGE, DEAD }
@@ -1315,6 +1354,9 @@ object FileHostResolver {
     /** Probed per page — scored, so the real link is near the front. */
     private const val MAX_CANDIDATES = 14
 
+    /** Most alive stream links returned for the play-time speed test. */
+    private const val MAX_STREAM_CANDIDATES = 4
+
     /** Probes in flight at once. */
     private const val PROBE_PARALLELISM = 4
 
@@ -1485,7 +1527,7 @@ object FileHostResolver {
                 // A PAGE answer means the mint returned a shortener/interstitial;
                 // one cheap crawl still beats failing the server outright.
                 Verdict.PAGE -> crawl(url, System.currentTimeMillis() + GDFLIX_CRAWL_MS, null)
-                    ?.let { return@withContext GdfMint(it) }
+                    .firstOrNull()?.let { return@withContext GdfMint(it.toStream()) }
                 else -> Unit
             }
         }

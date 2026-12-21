@@ -30,6 +30,13 @@ allprojects { p ->
             mainClass = 'me.desidubanime.tv.tools.AdhParseCheckKt'
             workingDir = p.rootProject.projectDir
         }
+        // The play-time fastest-link picker over a local loopback server.
+        p.tasks.register('streamPickCheck', JavaExec) {
+            dependsOn p.tasks.named('compileDebugKotlin')
+            classpath = p.files(p.layout.buildDirectory.dir('tmp/kotlin-classes/debug')) +
+                p.configurations.getByName('debugRuntimeClasspath')
+            mainClass = 'me.desidubanime.tv.tools.StreamPickCheckKt'
+        }
         // The SAME rule over a capture of the live sites (tools/probe/live_posts.json).
         // Runs from the repo root so the fixture path resolves.
         p.tasks.register('rowsLiveCheck', JavaExec) {

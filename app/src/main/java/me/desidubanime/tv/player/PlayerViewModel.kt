@@ -393,15 +393,15 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
                 return it
             }
         }
-        val direct = kotlinx.coroutines.withTimeoutOrNull(timeoutMs) {
-            me.desidubanime.tv.scrape.FileHostResolver.resolve(
+        val links = kotlinx.coroutines.withTimeoutOrNull(timeoutMs) {
+            me.desidubanime.tv.scrape.FileHostResolver.resolveCandidates(
                 pageUrl = option.embedUrl,
                 hoster = option.hoster,
                 budgetMs = timeoutMs,
                 browser = if (allowBrowser) browser else null,
             )
         }
-        if (direct != null) return direct
+        if (!links.isNullOrEmpty()) return pickFastest(links, option)
         // Hub options (file hosts) CANNOT fall back to the WebView embed game.
         // A hub link like hubcloud.cx/drive/xxx or gdflix.dev/file/xxx that
         // failed to resolve is a dead link â€” the WebView sniffer would load
@@ -415,6 +415,38 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
      * Exact skip windows from the MKV's chapter markers (Intro/OP/ED) â€” two
      * small ranged GETs in the background; state updates when they arrive.
      */
+    /**
+     * PLAY-TIME SPEED PICK. Hand the player the fastest alive direct link.
+     *
+     * One link (or only HLS links) plays with NO test. Otherwise
+     * [StreamSpeedTest] races the links over a small chunk and returns the
+     * moment the fastest one finishes its chunk; ties or an all-failed test
+     * keep the first link in the resolver's priority order, so playback never
+     * waits longer than before on a bad network.
+     */
+    private suspend fun pickFastest(
+        links: List<me.desidubanime.tv.data.model.StreamCandidate>,
+        option: PlayOption,
+    ): Playable.Stream {
+        if (links.size <= 1 || links.all { it.isHls }) return links.first().toStream()
+        val started = System.currentTimeMillis()
+        val result = StreamSpeedTest.pick(links)
+        result.samples.forEach { s ->
+            me.desidubanime.tv.data.DebugLog.log(
+                "speed",
+                "${s.candidate.label} ${s.kbps} KB/s (${s.bytes}b in ${s.ms}ms)" +
+                    if (s.ok) "" else " dead",
+            )
+        }
+        val chosen = result.winner ?: links.first()
+        me.desidubanime.tv.data.DebugLog.log(
+            "speed",
+            "${option.hoster} picked ${chosen.label} in ${System.currentTimeMillis() - started}ms" +
+                " (${links.size} links)",
+        )
+        return chosen.toStream()
+    }
+
     private fun fetchSkipWindows(playable: Playable) {
         val stream = playable as? Playable.Stream ?: return
         val forEpisode = _state.value.index

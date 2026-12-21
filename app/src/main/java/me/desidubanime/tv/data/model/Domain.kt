@@ -100,6 +100,36 @@ sealed interface Playable {
     data class Embed(val url: String) : Playable
 }
 
+/**
+ * One direct stream link found during a resolve pass, before the play-time
+ * speed test picks among the links that are alive.
+ */
+data class StreamCandidate(
+    val url: String,
+    val headers: Map<String, String>,
+    val isHls: Boolean,
+    val label: String,
+) {
+    fun toStream(): Playable.Stream = Playable.Stream(url = url, headers = headers, isHls = isHls)
+}
+
+/** Short host-family name for a direct link ("R2", "PixelDrain", "GDFlix", "FastDL", ...). */
+fun streamLabelOf(url: String): String {
+    val u = url.lowercase()
+    return when {
+        u.contains("pixeldrain") -> "PixelDrain"
+        u.contains("cloudflarestorage") || u.contains("r2.dev") -> "R2"
+        u.contains("gdflix") -> "GDFlix"
+        u.contains("fastdl") || u.contains("busycdn") || u.contains("instadl") -> "FastDL"
+        u.contains("workers.dev") -> "Worker"
+        else -> Regex("""^https?://([^/]+)""").find(u)?.groupValues?.get(1)
+            ?.removePrefix("www.") ?: "link"
+    }
+}
+
+fun Playable.Stream.toCandidate(): StreamCandidate =
+    StreamCandidate(url = url, headers = headers, isHls = isHls, label = streamLabelOf(url))
+
 /** A sidecar subtitle file for native playback. */
 data class SubtitleTrack(
     val url: String,
