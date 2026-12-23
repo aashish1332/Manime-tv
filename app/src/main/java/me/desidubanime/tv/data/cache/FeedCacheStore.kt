@@ -196,7 +196,9 @@ class FeedCacheStore(context: Context) {
          * Version 9 changes the New Releases DATE on ADH: it is the episode
          * page's creation date (first episode), not ADH's post date (dated on
          * the last episode). A version-8 file still puts those seasons first.
+         * Version 10 does the same on T4A (first episode page's date). A
+         * version-9 file still puts T4A's finished seasons first.
          */
-        const val CACHE_VERSION = 9
+        const val CACHE_VERSION = 10
     }
 }

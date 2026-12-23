@@ -400,6 +400,16 @@ class AnimeRepository(
     @Volatile
     private var adhEpisodeFirst: Map<String, String> = emptyMap()
 
+    /**
+     * T4A first-episode-page slug (e.g. "detective-is-already-dead-2x1") ->
+     * when that page was last updated = when the first episode went up. T4A's
+     * post date is the finale date, exactly like ADH's (see [twReleaseStamp]).
+     * Filled by [loadTwFirstDates], one small page per candidate; dropped with
+     * the T4A caches.
+     */
+    @Volatile
+    private var twEpisodeFirst: Map<String, String> = emptyMap()
+
     /** adhlinks page URL -> parsed page (episode/quality/drive links + dda slug). */
     private val adhPageCache = LruMap<String, Cached<AdhEpisodePage>>(100)
 
@@ -448,6 +458,7 @@ class AnimeRepository(
         libraryPageCache.clear()
         twCatalog = null
         twWindow = null
+        twEpisodeFirst = emptyMap()
         twByAnimeId.clear()
         twPageCache.clear()
         feedStore?.clear()
@@ -777,10 +788,79 @@ class AnimeRepository(
     private fun twStamp(a: Anime): String =
         a.twPostId?.let { twByAnimeId[a.id]?.modified }.orEmpty().ifBlank { a.updatedAt }
 
-    /** T4A's own release date — the "new releases" order of the T4A home. */
+    /**
+     * T4A's own release date — the "new releases" order of the T4A home.
+     *
+     * The EARLIEST of the T4A post date and the first episode page's date
+     * ([twEpisodeFirst]). T4A dates the post on the day the LAST episode lands
+     * (measured live 2026-12-23: Detective S2 post 12-23, its 2x1 page 10-28;
+     * Blue Box S2 post 12-20, its 2x1 page 10-04), so the post date alone put
+     * finished seasons at the front.
+     */
     private fun twReleaseStamp(a: Anime): String {
-        val twDate = a.twPostId?.let { twByAnimeId[a.id]?.date }.orEmpty()
-        return twDate.ifBlank { a.publishedAt }
+        val info = a.twPostId?.let { twByAnimeId[a.id] }
+        val twDate = info?.date.orEmpty()
+        val first = info?.let { twFirstEpisodeUrl(it) }
+            ?.let { twEpisodeFirst[episodePageSlug(it)] }.orEmpty()
+        return HomeRows.earliest(twDate, first).ifBlank { a.publishedAt }
+    }
+
+    /** The first episode page of a T4A post (lowest episode number). */
+    private fun twFirstEpisodeUrl(info: TwInfo): String =
+        info.episodeUrls.entries.minByOrNull { it.key }?.value
+            ?: info.episodesUrl.takeIf { it.isNotBlank() }.orEmpty()
+
+    /**
+     * Fill [twEpisodeFirst] for the T4A cards that can reach New Releases.
+     *
+     * T4A has no bulk endpoint for episode dates, so each candidate costs ONE
+     * small episode page (~6 KB on the wire). The walk is bounded twice: it
+     * stops once the next post date cannot beat the [NEW_RELEASES_COUNT] best
+     * dates already found (an unchecked card's first date can only be older
+     * than its post date), and it never reads more than [TW_FIRST_FETCHES]
+     * pages. Cached dates are reused by later builds.
+     */
+    private data class TwFirstCandidate(val postDate: String, val url: String)
+
+    private suspend fun loadTwFirstDates(cards: List<Anime>) {
+        val todo = cards.mapNotNull { a ->
+            val info = a.twPostId?.let { twByAnimeId[a.id] } ?: return@mapNotNull null
+            val url = twFirstEpisodeUrl(info)
+            if (url.isBlank()) return@mapNotNull null
+            TwFirstCandidate(info.date.ifBlank { a.publishedAt }, url)
+        }
+            .filter { it.postDate.isNotBlank() }
+            .sortedByDescending { it.postDate }
+        if (todo.isEmpty()) return
+        val known = twEpisodeFirst.toMutableMap()
+        val best = ArrayList<String>()
+        var done = 0
+        var i = 0
+        while (i < todo.size && done < TW_FIRST_FETCHES) {
+            if (best.size >= NEW_RELEASES_COUNT) {
+                val cutoff = best.sortedDescending()[NEW_RELEASES_COUNT - 1]
+                if (todo[i].postDate < cutoff) break
+            }
+            val size = minOf(TW_FIRST_BATCH, todo.size - i, TW_FIRST_FETCHES - done)
+            val batch = todo.subList(i, i + size)
+            val got = coroutineScope {
+                batch.map { c ->
+                    async {
+                        val slug = episodePageSlug(c.url)
+                        val stamp = known[slug]?.takeIf { it.isNotBlank() }
+                            ?: runCatching { tw.episodeUpdatedAt(c.url) }.getOrDefault("")
+                        Triple(c, slug, stamp)
+                    }
+                }.awaitAll()
+            }
+            for ((c, slug, stamp) in got) {
+                if (stamp.isNotBlank()) known[slug] = stamp
+                best.add(HomeRows.earliest(c.postDate, stamp))
+            }
+            done += size
+            i += size
+        }
+        if (known != twEpisodeFirst) twEpisodeFirst = known
     }
 
     /**
@@ -1058,6 +1138,10 @@ class AnimeRepository(
 
         // THIS PAGE IS THE T4A LIBRARY: an ADH-only card belongs to the ADH home.
         all = all.filter { it.twPostId != null }
+
+        // First-episode dates for the New Releases candidates — one small
+        // page per candidate, bounded (see [loadTwFirstDates]).
+        loadTwFirstDates(all)
 
         // T4A's OWN stamps order this page — when T4A published the show and
         // when it last added an episode there. (ADH's stamps order ADH's page.)
@@ -1995,6 +2079,9 @@ class AnimeRepository(
                 .thenBy { it.id }
 
         const val NEW_RELEASES_COUNT = 12
+        /** T4A first-episode page reads per home build: 6 batches of 4. */
+        const val TW_FIRST_FETCHES = 24
+        const val TW_FIRST_BATCH = 4
         const val PAGE_SIZE = 30                   // sidebar catalog cards per page
         const val LIBRARY_PAGE_CACHE_ENTRIES = 6    // recently opened pages kept in memory
         const val NEW_EPISODES_COUNT = 20

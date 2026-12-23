@@ -223,13 +223,41 @@ class ToonWorldScraper(private val settings: AppSettings) {
      * The /redirect/ tokens stay opaque â€” FileHostResolver unwraps them at
      * click time (their own __PROPS__ carries domain+hidden of the real URL).
      */
-    private fun propsEpisodes(html: String, url: String, number: Int): List<TwEpisode> {
-        val raw = Regex("""window\.__PROPS__\s*=\s*(\{.*?\});\s*</script>""", RegexOption.DOT_MATCHES_ALL)
+    /**
+     * When a T4A episode page was last updated. For episode 1 that is when
+     * the first episode went up — the season's release date. T4A's post date
+     * is NOT that: the post is dated on the day the LAST episode lands
+     * (measured live 2026-12-23: Detective S2 post 12-23, its 2x1 page 10-28;
+     * Blue Box S2 post 12-20, its 2x1 page 10-04).
+     *
+     * One small page (~6 KB on the wire), read only for the few cards New
+     * Releases needs (see AnimeRepository.loadTwFirstDates).
+     */
+    suspend fun episodeUpdatedAt(url: String, client: OkHttpClient = Network.feed): String {
+        val html = try {
+            get(client, url)
+        } catch (e: Exception) {
+            return ""
+        }
+        if (ChallengePage.looksLikeChallenge(html)) return ""
+        val raw = propsRaw(html) ?: return ""
+        // "2026-10-28T14:32:17.000Z" -> "2026-10-28T14:32:17", the same shape
+        // as the WordPress post dates it is compared with.
+        return UPDATED_AT_RX.find(raw)?.groupValues?.get(1)
+            ?.substringBefore('.')?.removeSuffix("Z").orEmpty()
+    }
+
+    /** The `window.__PROPS__` JSON object text, or null when the page has none. */
+    private fun propsRaw(html: String): String? =
+        Regex("""window\.__PROPS__\s*=\s*(\{.*?\});\s*</script>""", RegexOption.DOT_MATCHES_ALL)
             .find(html)?.groupValues?.get(1)
             // RELAXED fallback: trailing content after the JSON object breaks
             // the strict pattern on some responses.
             ?: Regex("""window\.__PROPS__\s*=\s*(\{.*?\})\s*;""", RegexOption.DOT_MATCHES_ALL)
                 .find(html)?.groupValues?.get(1)
+
+    private fun propsEpisodes(html: String, url: String, number: Int): List<TwEpisode> {
+        val raw = propsRaw(html)
         // REMOTE-DIAG: parse fail hone par site ka jawab dekho (log se).
         if (raw == null) {
             val i = html.indexOf("__PROPS__")
@@ -457,6 +485,8 @@ class ToonWorldScraper(private val settings: AppSettings) {
             .sortedWith(compareByDescending<HubLink> {
                 Regex("""(\d{3,4})P""", RegexOption.IGNORE_CASE).find(it.quality)?.groupValues?.get(1)?.toIntOrNull() ?: 0
             }.thenBy { if (it.hoster == "HubCloud") 0 else 1 })
+
+    private val UPDATED_AT_RX = Regex("\"updated_at\"\\s*:\\s*\"([^\"]+)\"")
 
     private fun walk(root: Element, visit: (org.jsoup.nodes.Node) -> Unit) {
         for (node in root.childNodes()) {

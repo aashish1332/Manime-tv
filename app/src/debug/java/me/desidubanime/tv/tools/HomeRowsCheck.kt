@@ -185,6 +185,13 @@ fun main() {
         HomeRows.earliest("garbage", "2026-10-28T18:15:00"),
         "2026-10-28T18:15:00",
     )
+    // T4A also dates the post on the finale (live 2026-12-23: Detective S2 post
+    // 12-23 19:05, its 2x1 page 10-28 14:32 after the .000Z is trimmed).
+    expect(
+        "T4A: earliest of finale-dated post and first episode page date",
+        HomeRows.earliest("2026-12-23T19:05:57", "2026-10-28T14:32:17"),
+        "2026-10-28T14:32:17",
+    )
     // A season finished today (post dated today) must not push a show whose
     // first episode is from October to the front of New Releases.
     val finished = cards(
