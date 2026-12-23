@@ -51,6 +51,16 @@ data class AdhEpisodeStamp(
     val episodeSlug: String,
     /** Last episode upload on that page ("2026-12-13T21:37:32"). */
     val modifiedAt: String,
+    /**
+     * When the episode page was FIRST published = when the first episode went
+     * up ("2026-10-28T18:15:00").
+     *
+     * This is the release date. ADH's own post date is NOT: measured live
+     * 2026-12-23, post 3940 (The Detective Is Already Dead S2) carries post
+     * date 12-23 18:06 while its episode page was created 10-28 — the post was
+     * dated on the day the last episode landed.
+     */
+    val firstAt: String = "",
 )
 
 /**

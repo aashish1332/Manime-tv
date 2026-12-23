@@ -161,6 +161,43 @@ fun main() {
         listOf(101, 102, 103, 104),
     )
 
+    println("== release date = earliest first-upload evidence ==")
+    // ADH dates the post on the day the LAST episode lands (live 2026-12-23:
+    // The Detective Is Already Dead S2, post 12-23, episode page 10-28).
+    expect(
+        "earliest of finale-dated post and first-episode page date",
+        HomeRows.earliest("2026-12-23T18:06:00", "2026-10-28T18:15:00"),
+        "2026-10-28T18:15:00",
+    )
+    expect(
+        "missing episode-page date -> post date stays",
+        HomeRows.earliest("2026-12-23T18:06:00", ""),
+        "2026-12-23T18:06:00",
+    )
+    expect(
+        "missing post date -> episode-page date stays",
+        HomeRows.earliest("", "2026-10-28T18:15:00"),
+        "2026-10-28T18:15:00",
+    )
+    expect("no dates -> empty", HomeRows.earliest("", ""), "")
+    expect(
+        "junk date is ignored",
+        HomeRows.earliest("garbage", "2026-10-28T18:15:00"),
+        "2026-10-28T18:15:00",
+    )
+    // A season finished today (post dated today) must not push a show whose
+    // first episode is from October to the front of New Releases.
+    val finished = cards(
+        Card(201, HomeRows.earliest("2026-12-23T18:06:00", "2026-10-28T18:15:00"), "2026-12-23T18:39:00"),
+        Card(202, "2026-12-22T20:45:00", "2026-12-23T00:39:00"),
+        Card(203, "2026-12-20T16:38:00", "2026-12-23T22:14:00"),
+    )
+    expect(
+        "a season finished today sorts by its first episode, not its finale",
+        ids(split(finished, releaseCount = 2).releases),
+        listOf(202, 203),
+    )
+
     println()
     println(if (failures == 0) "PASS — $checks checks" else "FAIL — $failures of $checks checks")
     if (failures != 0) kotlin.system.exitProcess(1)

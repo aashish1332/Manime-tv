@@ -141,7 +141,7 @@ class AdhScraper(private val settings: AppSettings) {
                 .mapNotNull { p ->
                     val slug = episodePageSlug(p.link)
                     if (slug.isBlank() || p.modified.isBlank()) null
-                    else AdhEpisodeStamp(slug, p.modified)
+                    else AdhEpisodeStamp(slug, p.modified, p.date)
                 }
         } catch (e: Exception) {
             me.desidubanime.tv.data.DebugLog.log(

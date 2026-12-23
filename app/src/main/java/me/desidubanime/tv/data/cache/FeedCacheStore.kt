@@ -193,7 +193,10 @@ class FeedCacheStore(context: Context) {
          * Version 8 builds each row from its own date — New Releases from the
          * anime's first upload, New Episodes from the newest episode — so the
          * rows may share a card. Version 7's rows were disjoint and swapped.
+         * Version 9 changes the New Releases DATE on ADH: it is the episode
+         * page's creation date (first episode), not ADH's post date (dated on
+         * the last episode). A version-8 file still puts those seasons first.
          */
-        const val CACHE_VERSION = 8
+        const val CACHE_VERSION = 9
     }
 }

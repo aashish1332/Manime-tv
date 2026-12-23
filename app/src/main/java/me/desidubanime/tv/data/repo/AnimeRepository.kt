@@ -391,6 +391,15 @@ class AnimeRepository(
     @Volatile
     private var adhEpisodeStamps: Map<String, String> = emptyMap()
 
+    /**
+     * adhlinks episode-page slug -> when that page was FIRST published, i.e.
+     * when the first episode went up. The release date for New Releases: the
+     * ADH post date is not reliable for that, because the post is dated (or
+     * re-dated) on the day the last episode lands (see [releaseStamp]).
+     */
+    @Volatile
+    private var adhEpisodeFirst: Map<String, String> = emptyMap()
+
     /** adhlinks page URL -> parsed page (episode/quality/drive links + dda slug). */
     private val adhPageCache = LruMap<String, Cached<AdhEpisodePage>>(100)
 
@@ -427,6 +436,7 @@ class AnimeRepository(
         // Episode times are re-read with the next feed (the episode host moved
         // with the domain, and a stale map would order New Episodes wrongly).
         adhEpisodeStamps = emptyMap()
+        adhEpisodeFirst = emptyMap()
         adhByAnimeId.clear()
         adhPageCache.clear()
         feedStore?.clear()
@@ -946,6 +956,9 @@ class AnimeRepository(
         val stamps = runCatching { adh.episodeStamps(pageUrl) }.getOrDefault(emptyList())
         if (stamps.isEmpty()) return
         adhEpisodeStamps = stamps.associate { it.episodeSlug to it.modifiedAt }
+        adhEpisodeFirst = stamps
+            .filter { it.firstAt.isNotBlank() }
+            .associate { it.episodeSlug to it.firstAt }
     }
 
     /**
@@ -1949,16 +1962,27 @@ class AnimeRepository(
     }
 
     /**
-     * Release date — when the anime FIRST went up, from the site's post date.
-     * ADH's own post date when ADH has this anime, otherwise T4A's earliest.
+     * Release date — when the anime FIRST went up (first episode added).
+     *
+     * ADH: the EARLIEST of the ADH post date and the adhlinks episode page's
+     * creation date ([adhEpisodeFirst]). The post date alone is not the first
+     * upload: measured live 2026-12-23, post 3940 (The Detective Is Already
+     * Dead S2) is dated 12-23 18:06 while its episode page was created 10-28 —
+     * ADH dates the post on the day the last episode lands, which put a
+     * finished 12-episode season at the front of New Releases.
+     *
+     * Otherwise T4A's post date (earliest of it and the fallback stamp).
      * A later episode never moves this stamp.
      */
     private fun releaseStamp(a: Anime): String {
-        val adhDate = a.adhPostId?.let { adhByAnimeId[a.id]?.date }.orEmpty()
-        if (adhDate.isNotBlank()) return adhDate
+        val adh = a.adhPostId?.let { adhByAnimeId[a.id] }
+        if (adh != null) {
+            val first = adhEpisodeFirst[episodePageSlug(adh.episodesUrl)].orEmpty()
+            val stamp = me.desidubanime.tv.util.HomeRows.earliest(adh.date, first)
+            if (stamp.isNotBlank()) return stamp
+        }
         val twDate = a.twPostId?.let { twByAnimeId[a.id]?.date }.orEmpty()
-        val dates = listOf(a.publishedAt, twDate).filter { it.isNotBlank() }
-        return dates.minOrNull() ?: a.publishedAt
+        return me.desidubanime.tv.util.HomeRows.earliest(a.publishedAt, twDate).ifBlank { a.publishedAt }
     }
 
     private companion object {

@@ -68,4 +68,16 @@ object HomeRows {
      */
     private fun sortKey(stamp: String): String =
         if (stamp.length >= 16 && stamp[4] == '-' && stamp[7] == '-') stamp else ""
+
+    /**
+     * The EARLIEST real date among the site's first-upload evidence.
+     *
+     * Used for the release date: a site may date its post on the day the last
+     * episode lands (ADH does — post 3940 was dated 2026-12-23 while its
+     * episode page was created 2026-10-28), so the release date is the oldest
+     * of the post date and the episode page's creation date. Junk or blank
+     * stamps are ignored; all blank gives "".
+     */
+    fun earliest(vararg stamps: String): String =
+        stamps.filter { sortKey(it).isNotEmpty() }.minOrNull().orEmpty()
 }
