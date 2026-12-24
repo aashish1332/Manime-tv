@@ -52,6 +52,9 @@ object StreamSpeedTest {
             // Same cookie session the resolvers used: signed links are only
             // served to the session that minted them.
             .cookieJar(me.desidubanime.tv.scrape.SessionJar)
+            // Same address order as playback: a slow IPv6 edge must not make a
+            // good link look bad in the speed test.
+            .dns(StreamDns)
             .dispatcher(
                 Dispatcher().apply {
                     maxRequests = 8

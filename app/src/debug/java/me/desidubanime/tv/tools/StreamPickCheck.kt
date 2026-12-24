@@ -1,10 +1,17 @@
 package me.desidubanime.tv.tools
 
 import kotlinx.coroutines.runBlocking
+import me.desidubanime.tv.data.model.ServerGroup
 import me.desidubanime.tv.data.model.StreamCandidate
+import me.desidubanime.tv.player.PlayOption
+import me.desidubanime.tv.player.PlaybackFallback
+import me.desidubanime.tv.player.RebufferGuard
+import me.desidubanime.tv.player.StreamDns
 import me.desidubanime.tv.player.StreamSpeedTest
 import java.io.BufferedInputStream
 import java.io.InputStream
+import java.net.Inet4Address
+import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.ServerSocket
 import kotlin.concurrent.thread
@@ -162,6 +169,105 @@ fun main() = runBlocking {
             ) == null,
         )
         check("no samples -> null", StreamSpeedTest.best(emptyList()) == null)
+
+        println("== StreamDns: IPv4 first, IPv6 fallback ==")
+        val v4a = InetAddress.getByAddress(byteArrayOf(103, 107, 198.toByte(), 177.toByte()))
+        val v4b = InetAddress.getByAddress(byteArrayOf(103, 107, 199.toByte(), 58))
+        val v6a = InetAddress.getByAddress(ByteArray(15) + byteArrayOf(1))
+        val v6b = InetAddress.getByAddress(ByteArray(15) + byteArrayOf(2))
+        val mixed = StreamDns.order(listOf(v6a, v4a, v6b, v4b))
+        check("IPv4 addresses come first", mixed[0] is Inet4Address && mixed[1] is Inet4Address, mixed.toString())
+        check("IPv6 addresses stay as fallback", mixed[2] is Inet6Address && mixed[3] is Inet6Address, mixed.toString())
+        check("order inside each family is kept", mixed == listOf(v4a, v4b, v6a, v6b))
+        check("IPv6-only host is unchanged", StreamDns.order(listOf(v6b, v6a)) == listOf(v6b, v6a))
+
+        println("== PlaybackFallback: next same-source quality ==")
+        fun opt(label: String, url: String, src: String?) =
+            PlayOption(label, ServerGroup.DUB, url, true, true, "HubCloud", src)
+        val q1080 = opt("ADH - HubCloud - 1080p", "https://hubcloud.mov/drive/a", "ADH")
+        val q720 = opt("ADH - HubCloud - 720p", "https://hubcloud.mov/drive/b", "ADH")
+        val q480 = opt("ADH - HubCloud - 480p", "https://hubcloud.mov/drive/c", "ADH")
+        val tw = PlayOption("TW - HubCloud - 720p", ServerGroup.DUB, "https://x/redirect/token", true, true, "HubCloud", "TW")
+        val menu = listOf(q1080, q720, q480, tw)
+        check(
+            "failed 1080p falls to 720p",
+            PlaybackFallback.nextSameSource(menu, setOf(PlaybackFallback.key(q1080)), q1080) == q720,
+        )
+        check(
+            "failed 1080p+720p falls to 480p",
+            PlaybackFallback.nextSameSource(
+                menu,
+                setOf(PlaybackFallback.key(q1080), PlaybackFallback.key(q720)),
+                q720,
+            ) == q480,
+        )
+        check(
+            "no lower row left -> null",
+            PlaybackFallback.nextSameSource(
+                menu,
+                setOf(PlaybackFallback.key(q1080), PlaybackFallback.key(q720), PlaybackFallback.key(q480)),
+                q480,
+            ) == null,
+        )
+        check(
+            "another source is never picked",
+            PlaybackFallback.nextSameSource(menu, emptySet(), tw) == null,
+        )
+        check(
+            "current row is skipped",
+            PlaybackFallback.nextSameSource(menu, emptySet(), q720) == q480,
+        )
+
+        println("== RebufferGuard: seeks never lower quality ==")
+        val g = RebufferGuard()
+        check(
+            "initial buffering before first READY is ignored",
+            !g.onState(RebufferGuard.PlayState.BUFFERING, 0, true) &&
+                !g.onState(RebufferGuard.PlayState.READY, 60_000, true),
+        )
+        check(
+            "one 8 s stall is not enough",
+            !g.onState(RebufferGuard.PlayState.BUFFERING, 61_000, true) &&
+                !g.onState(RebufferGuard.PlayState.READY, 69_000, true),
+        )
+        check(
+            "second 8 s stall triggers the lower quality once",
+            !g.onState(RebufferGuard.PlayState.BUFFERING, 70_000, true) &&
+                g.onState(RebufferGuard.PlayState.READY, 78_000, true) &&
+                !g.onState(RebufferGuard.PlayState.BUFFERING, 80_000, true) &&
+                !g.onState(RebufferGuard.PlayState.READY, 120_000, true),
+        )
+        val s = RebufferGuard()
+        check("seek test starts playing", !s.onState(RebufferGuard.PlayState.READY, 0, true))
+        s.onSeek()
+        check(
+            "buffering after a seek is ignored (20 s)",
+            !s.onState(RebufferGuard.PlayState.BUFFERING, 1_000, true) &&
+                !s.onState(RebufferGuard.PlayState.READY, 21_000, true),
+        )
+        check("buffering starts before the seek event", !s.onState(RebufferGuard.PlayState.BUFFERING, 22_000, true))
+        s.onSeek()
+        check("seek event mid-buffer still ignores it", !s.onState(RebufferGuard.PlayState.READY, 45_000, true))
+        s.onSeek()
+        check(
+            "another 25 s seek buffer is ignored too",
+            !s.onState(RebufferGuard.PlayState.BUFFERING, 46_000, true) &&
+                !s.onState(RebufferGuard.PlayState.READY, 71_000, true),
+        )
+        check(
+            "real stalls after the seek still count",
+            !s.onState(RebufferGuard.PlayState.BUFFERING, 72_000, true) &&
+                !s.onState(RebufferGuard.PlayState.READY, 80_000, true) &&
+                !s.onState(RebufferGuard.PlayState.BUFFERING, 81_000, true) &&
+                s.onState(RebufferGuard.PlayState.READY, 89_000, true),
+        )
+        val once = RebufferGuard()
+        check("one 30 s stall triggers on its own", !once.onState(RebufferGuard.PlayState.READY, 0, true))
+        check(
+            "long single stall fires",
+            !once.onState(RebufferGuard.PlayState.BUFFERING, 1_000, true) &&
+                once.onState(RebufferGuard.PlayState.READY, 31_000, true),
+        )
 
         // WARM-UP: the first HTTP call in a fresh JVM pays class loading and
         // connection setup (about 1.5 s on a cold box). The app is always warm

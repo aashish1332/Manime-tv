@@ -17,8 +17,8 @@ android {
         targetSdk = 34
         // versionCode/versionName are what the in-app updater compares against
         // the GitHub release tag — bump versionCode on every published build.
-        versionCode = 28
-        versionName = "1.4.5"
+        versionCode = 29
+        versionName = "1.4.6"
     }
 
     buildTypes {
@@ -103,6 +103,9 @@ dependencies {
     // Media3 (ExoPlayer) — native player
     val media3 = "1.4.1"
     implementation("androidx.media3:media3-exoplayer:$media3")
+    // OkHttpDataSource for playback: IPv4-first DNS, short connect timeout and
+    // route retry on the hosts these streams actually use (see StreamHttp.kt).
+    implementation("androidx.media3:media3-datasource-okhttp:$media3")
     implementation("androidx.media3:media3-exoplayer-hls:$media3")
     implementation("androidx.media3:media3-exoplayer-dash:$media3")
     implementation("androidx.media3:media3-ui:$media3")

@@ -43,7 +43,7 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.Player
-import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
@@ -56,6 +56,8 @@ import me.desidubanime.tv.data.model.Playable
 import me.desidubanime.tv.player.PlaybackSession
 import me.desidubanime.tv.player.PlayerKeyBus
 import me.desidubanime.tv.player.PlayerViewModel
+import me.desidubanime.tv.player.RebufferGuard
+import me.desidubanime.tv.player.StreamHttp
 import me.desidubanime.tv.player.StreamResolver
 import me.desidubanime.tv.data.DebugLog
 import me.desidubanime.tv.data.ServiceLocator
@@ -183,13 +185,18 @@ fun PlayerScreen(
         // the clearance expired). Surface it and open the server list so the
         // user can pick another one — previously this was a black screen with
         // no explanation and no way forward except BACK.
-        onDead = { code ->
-            vm.reportPlaybackFailure(code)
-            // A card, not a silent jump to the server list: "it did not play"
-            // has three answers (retry, another server, leave) and the viewer
-            // is the one who knows which is right.
-            playError = code
+        onDead = { code, positionMs ->
+            // A failed 1080p row automatically tries the next lower quality
+            // from the same site first (see PlayerViewModel). Only when no
+            // fallback exists does the failure card appear.
+            if (!vm.reportPlaybackFailure(code, positionMs)) {
+                // A card, not a silent jump to the server list: "it did not play"
+                // has three answers (retry, another server, leave) and the viewer
+                // is the one who knows which is right.
+                playError = code
+            }
         },
+        onStalled = { positionMs -> vm.reportPlaybackStall(positionMs) },
     )
     val rootFocus = remember { FocusRequester() }
     // Live handle on the embed WebView so remote keys can tap into it.
@@ -779,7 +786,9 @@ private fun forwardBufferBytes(lowRam: Boolean): Int {
 private fun rememberStreamPlayer(
     stream: Playable.Stream?,
     onEnded: () -> Unit,
-    onDead: (String) -> Unit,
+    onDead: (String, Long) -> Unit,
+    /** Repeated mid-playback buffering; returns true if a fallback started. */
+    onStalled: (Long) -> Unit,
     /** Changes when a sidecar subtitle file is rewritten under us. */
     subGen: Int = 0,
 ): ExoPlayer? {
@@ -796,17 +805,17 @@ private fun rememberStreamPlayer(
     // keeps its callbacks pointing at this composition's logic.
     val currentOnEnded by androidx.compose.runtime.rememberUpdatedState(onEnded)
     val currentOnDead by androidx.compose.runtime.rememberUpdatedState(onDead)
+    val currentOnStalled by androidx.compose.runtime.rememberUpdatedState(onStalled)
     // Subtitles are baked into the media item when the player is built, so
     // downloading one rebuilds the player. PlaybackSession.resumePositionMs
     // carries the position across that rebuild.
     val subtitleKey = stream.subtitles.joinToString("|") { it.url }
     val exo = remember(stream.url, subtitleKey, subGen) {
-        val httpFactory = DefaultHttpDataSource.Factory()
-            .setUserAgent(stream.headers["User-Agent"] ?: Api.USER_AGENT)
-            .setDefaultRequestProperties(stream.headers)
-            .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(30_000)
-            .setReadTimeoutMs(30_000)
+        // OkHttp transport, IPv4-first DNS, 6 s connect / 15 s read timeout.
+        // The old DefaultHttpDataSource used HttpURLConnection + system DNS
+        // order and held 30 s timeouts (see StreamHttp.kt).
+        val httpFactory = OkHttpDataSource.Factory(StreamHttp.client)
+            .setDefaultRequestProperties(StreamHttp.headers(stream.headers))
         // Sidecar subtitles the resolver sniffed next to the stream (.vtt/.srt).
         val subtitleConfigs = stream.subtitles.map { sub ->
             MediaItem.SubtitleConfiguration.Builder(android.net.Uri.parse(sub.url))
@@ -908,10 +917,6 @@ private fun rememberStreamPlayer(
     }
     DisposableEffect(exo) {
         val listener = object : Player.Listener {
-            override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_ENDED) currentOnEnded()
-            }
-
             // Fresh player per episode -> re-apply the user's audio/subtitle/
             // quality picks once this stream's tracks are known.
             override fun onTracksChanged(tracks: androidx.media3.common.Tracks) {
@@ -925,6 +930,8 @@ private fun rememberStreamPlayer(
             // end) means the file is effectively over — auto-next instead of
             // freezing on the last frame.
             var retries = 0
+            val rebuffer = RebufferGuard()
+
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
                 val dur = exo.duration
                 val nearEnd = dur > 0 && exo.currentPosition >= dur - 20_000
@@ -932,9 +939,11 @@ private fun rememberStreamPlayer(
                     currentOnEnded()
                     return
                 }
+                val cause = error.cause
+                val detail = cause?.let { " (${it.javaClass.simpleName}: ${it.message})" }.orEmpty()
                 if (retries < 3) {
                     retries++
-                    DebugLog.log("player", "error ${error.errorCodeName}, retry $retries/3")
+                    DebugLog.log("player", "error ${error.errorCodeName}, retry $retries/3$detail")
                     // KEEP THE VIEWER'S PAUSE. This used to force play, so a
                     // connection error while the video was paused started it
                     // again on its own. prepare() does not touch playWhenReady,
@@ -946,8 +955,31 @@ private fun rememberStreamPlayer(
                 // Out of retries and nothing ever played: the stream is not
                 // going to start. Say so instead of sitting on a black screen
                 // forever, which is what this branch used to do.
-                DebugLog.log("player", "gave up: ${error.errorCodeName}")
-                currentOnDead(error.errorCodeName)
+                DebugLog.log("player", "gave up: ${error.errorCodeName}$detail")
+                currentOnDead(error.errorCodeName, exo.currentPosition)
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_ENDED) currentOnEnded()
+                val state = when (playbackState) {
+                    Player.STATE_BUFFERING -> RebufferGuard.PlayState.BUFFERING
+                    Player.STATE_READY -> RebufferGuard.PlayState.READY
+                    Player.STATE_ENDED -> RebufferGuard.PlayState.ENDED
+                    else -> RebufferGuard.PlayState.IDLE
+                }
+                if (rebuffer.onState(state, android.os.SystemClock.elapsedRealtime(), exo.playWhenReady)) {
+                    DebugLog.log("player", "repeated stalls -> try lower quality")
+                    currentOnStalled(exo.currentPosition)
+                }
+            }
+
+            override fun onPositionDiscontinuity(
+                oldPosition: Player.PositionInfo,
+                newPosition: Player.PositionInfo,
+                reason: Int,
+            ) {
+                // Seeks, intro skips and jumps reset stall accounting.
+                rebuffer.onSeek()
             }
         }
         exo.addListener(listener)
@@ -955,16 +987,41 @@ private fun rememberStreamPlayer(
     }
     // Some hosts accept the connection and then never send a frame: no error
     // is ever raised, so the retry path above never runs and the screen stays
-    // black with working controls. Give every stream a fixed window to produce
-    // a first frame, then treat silence as failure.
+    // black with working controls. Treat 45 s with no position AND no new
+    // buffered bytes as failure; a slow link that is still receiving data gets
+    // up to 90 s instead of being called dead while it is downloading.
     LaunchedEffect(exo) {
-        kotlinx.coroutines.delay(45_000)
-        // playWhenReady guard: a viewer who paused while the first frame was
-        // still loading must not be told the server is dead. Only a player that
-        // is TRYING to play and has produced nothing is stuck.
-        if (exo.playWhenReady && exo.currentPosition <= 0L && exo.playbackState != Player.STATE_ENDED) {
-            DebugLog.log("player", "no frame in 45s (state=${exo.playbackState}) -> dead")
-            currentOnDead("NO_DATA")
+        var lastBuffered = -1L
+        var lastDataAt = android.os.SystemClock.elapsedRealtime()
+        val startAt = lastDataAt
+        while (true) {
+            kotlinx.coroutines.delay(5_000)
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (exo.playbackState == Player.STATE_ENDED) return@LaunchedEffect
+            if (exo.currentPosition > 0L) return@LaunchedEffect
+            // playWhenReady guard: a viewer who paused while the first frame was
+            // still loading must not be told the server is dead. Only a player that
+            // is TRYING to play and has produced nothing is stuck.
+            if (!exo.playWhenReady) {
+                lastDataAt = now
+                continue
+            }
+            val buffered = exo.bufferedPosition
+            if (buffered > lastBuffered) {
+                lastBuffered = buffered
+                lastDataAt = now
+            }
+            val idle = now - lastDataAt
+            val total = now - startAt
+            if (idle >= 45_000L || total >= 90_000L) {
+                DebugLog.log(
+                    "player",
+                    "no frame: buffered=$buffered state=${exo.playbackState} " +
+                        "idle=${idle / 1000}s total=${total / 1000}s -> dead",
+                )
+                currentOnDead("NO_DATA", exo.currentPosition)
+                return@LaunchedEffect
+            }
         }
     }
     return exo

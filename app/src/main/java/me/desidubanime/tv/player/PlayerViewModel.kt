@@ -119,6 +119,13 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
      */
     private var twAttempted = false
 
+    /**
+     * HubCloud options already tried and failed (or stalled) during this
+     * episode's playback. Keeps the automatic fallback moving down the server
+     * list instead of retrying the same slow row forever.
+     */
+    private val failedPlayback = HashSet<String>()
+
     /** Episode-start wall clock â€” caps TOTAL resolve time so weak boxes never sit in minutes-long unlock loops (user-reported full-TV reboots). */
     private var episodeStartedAt = 0L
 
@@ -187,9 +194,16 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
      * un-stuck from the sticky preference so the next episode doesn't start by
      * retrying the same broken one.
      */
-    fun reportPlaybackFailure(errorCode: String) {
+    fun reportPlaybackFailure(errorCode: String, positionMs: Long = 0L): Boolean {
+        // A stale callback from a player that was already replaced.
+        if (_state.value.loading) return true
         val label = _state.value.selected?.label ?: "Server"
-        if (PlaybackSession.preferredServerLabel == _state.value.selected?.stickyKey) {
+        // A failed or stalled 1080p row falls to the next lower quality from
+        // the SAME site before a failure card appears. On the slow hosts this
+        // is the difference between "cannot start" and a working 720p stream.
+        if (tryPlaybackFallback("$label failed ($errorCode)", positionMs)) return true
+        val selected = _state.value.selected
+        if (selected != null && PlaybackSession.preferredServerLabel == selected.stickyKey) {
             PlaybackSession.preferredServerLabel = null
         }
         _state.value = _state.value.copy(
@@ -200,13 +214,46 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             playable = null,
             loading = false,
             message = withTwHint(
-                if (isTwSource(_state.value.selected?.sourceLabel)) {
+                if (isTwSource(selected?.sourceLabel)) {
                     "TW server failed — you need to unlock it first ($errorCode)."
                 } else {
                     "$label failed ($errorCode) — try another server."
                 },
             ),
         )
+        return false
+    }
+
+    /**
+     * Repeated mid-playback buffering: switch to the next lower quality from
+     * the same site at the current position. Does nothing when there is no
+     * lower quality to try, so playback keeps its normal retry path.
+     */
+    fun reportPlaybackStall(positionMs: Long): Boolean {
+        if (_state.value.loading) return false
+        val label = _state.value.selected?.label ?: return false
+        val switched = tryPlaybackFallback("$label is slow", positionMs)
+        if (!switched) {
+            me.desidubanime.tv.data.DebugLog.log("player", "$label stalled; no lower quality to try")
+        }
+        return switched
+    }
+
+    private fun tryPlaybackFallback(reason: String, positionMs: Long): Boolean {
+        val s = _state.value
+        val current = s.selected ?: return false
+        // ToonWorld4All rows use the phone unlock path, not local quality fallback.
+        if (isTwSource(current.sourceLabel)) return false
+        failedPlayback += PlaybackFallback.key(current)
+        val next = PlaybackFallback.nextSameSource(s.options, failedPlayback, current) ?: return false
+        me.desidubanime.tv.data.DebugLog.log("player", "$reason — falling back to ${next.label}")
+        selectOption(
+            next,
+            fromPositionMs = positionMs,
+            notice = "$reason — trying ${next.label}…",
+            resetFailures = false,
+        )
+        return true
     }
 
     /** User picked a specific server from the menu. [fromPositionMs] = where
@@ -259,14 +306,20 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         fetchSkipWindows(stream)
     }
 
-    fun selectOption(option: PlayOption, fromPositionMs: Long = 0) {
+    fun selectOption(
+        option: PlayOption,
+        fromPositionMs: Long = 0,
+        notice: String? = null,
+        resetFailures: Boolean = true,
+    ) {
+        if (resetFailures) failedPlayback.clear()
         if (fromPositionMs > 0) PlaybackSession.resumePositionMs = fromPositionMs
         PlaybackSession.preferredServerLabel = option.stickyKey
         _state.value = _state.value.copy(
             selected = option,
             playable = null,
             loading = true,
-            message = if (option.hoster.equals("GDFlix", ignoreCase = true)) {
+            message = notice ?: if (option.hoster.equals("GDFlix", ignoreCase = true)) {
                 "GDFlix can take a little longer than other servers. Please wait..."
             } else {
                 null
@@ -327,7 +380,9 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
                     fetchSkipWindows(resolved)
                     return@launch
                 }
-                val next = _state.value.options.firstOrNull { it !in tried }
+                val next = _state.value.options.firstOrNull {
+                    it !in tried && it.embedUrl !in failedPlayback
+                }
                 if (next == null || tried.size >= MAX_PICK_FALLBACK) {
                     // NOTHING PLAYED. If a ToonWorld4All row was involved, the
                     // reason is almost always the site's captcha gate — so offer
@@ -460,6 +515,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun loadEpisode(index: Int) {
         val ep = episodes.getOrNull(index) ?: return
+        failedPlayback.clear()
         // Stale one-shot resume (set by a server switch) must not leak into a
         // different episode. Continue Watching sets it AFTER navigation, and
         // start() runs loadEpisode before the player exists â€” safe to clear
