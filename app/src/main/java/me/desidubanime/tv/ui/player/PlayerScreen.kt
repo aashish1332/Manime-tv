@@ -56,7 +56,6 @@ import me.desidubanime.tv.data.model.Playable
 import me.desidubanime.tv.player.PlaybackSession
 import me.desidubanime.tv.player.PlayerKeyBus
 import me.desidubanime.tv.player.PlayerViewModel
-import me.desidubanime.tv.player.RebufferGuard
 import me.desidubanime.tv.player.StreamHttp
 import me.desidubanime.tv.player.StreamResolver
 import me.desidubanime.tv.data.DebugLog
@@ -185,18 +184,13 @@ fun PlayerScreen(
         // the clearance expired). Surface it and open the server list so the
         // user can pick another one — previously this was a black screen with
         // no explanation and no way forward except BACK.
-        onDead = { code, positionMs ->
-            // A failed 1080p row automatically tries the next lower quality
-            // from the same site first (see PlayerViewModel). Only when no
-            // fallback exists does the failure card appear.
-            if (!vm.reportPlaybackFailure(code, positionMs)) {
-                // A card, not a silent jump to the server list: "it did not play"
-                // has three answers (retry, another server, leave) and the viewer
-                // is the one who knows which is right.
-                playError = code
-            }
+        onDead = { code ->
+            vm.reportPlaybackFailure(code)
+            // A card, not a silent jump to the server list: "it did not play"
+            // has three answers (retry, another server, leave) and the viewer
+            // is the one who knows which is right.
+            playError = code
         },
-        onStalled = { positionMs -> vm.reportPlaybackStall(positionMs) },
     )
     val rootFocus = remember { FocusRequester() }
     // Live handle on the embed WebView so remote keys can tap into it.
@@ -786,9 +780,7 @@ private fun forwardBufferBytes(lowRam: Boolean): Int {
 private fun rememberStreamPlayer(
     stream: Playable.Stream?,
     onEnded: () -> Unit,
-    onDead: (String, Long) -> Unit,
-    /** Repeated mid-playback buffering; returns true if a fallback started. */
-    onStalled: (Long) -> Unit,
+    onDead: (String) -> Unit,
     /** Changes when a sidecar subtitle file is rewritten under us. */
     subGen: Int = 0,
 ): ExoPlayer? {
@@ -805,7 +797,6 @@ private fun rememberStreamPlayer(
     // keeps its callbacks pointing at this composition's logic.
     val currentOnEnded by androidx.compose.runtime.rememberUpdatedState(onEnded)
     val currentOnDead by androidx.compose.runtime.rememberUpdatedState(onDead)
-    val currentOnStalled by androidx.compose.runtime.rememberUpdatedState(onStalled)
     // Subtitles are baked into the media item when the player is built, so
     // downloading one rebuilds the player. PlaybackSession.resumePositionMs
     // carries the position across that rebuild.
@@ -930,7 +921,6 @@ private fun rememberStreamPlayer(
             // end) means the file is effectively over — auto-next instead of
             // freezing on the last frame.
             var retries = 0
-            val rebuffer = RebufferGuard()
 
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
                 val dur = exo.duration
@@ -956,30 +946,7 @@ private fun rememberStreamPlayer(
                 // going to start. Say so instead of sitting on a black screen
                 // forever, which is what this branch used to do.
                 DebugLog.log("player", "gave up: ${error.errorCodeName}$detail")
-                currentOnDead(error.errorCodeName, exo.currentPosition)
-            }
-
-            override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_ENDED) currentOnEnded()
-                val state = when (playbackState) {
-                    Player.STATE_BUFFERING -> RebufferGuard.PlayState.BUFFERING
-                    Player.STATE_READY -> RebufferGuard.PlayState.READY
-                    Player.STATE_ENDED -> RebufferGuard.PlayState.ENDED
-                    else -> RebufferGuard.PlayState.IDLE
-                }
-                if (rebuffer.onState(state, android.os.SystemClock.elapsedRealtime(), exo.playWhenReady)) {
-                    DebugLog.log("player", "repeated stalls -> try lower quality")
-                    currentOnStalled(exo.currentPosition)
-                }
-            }
-
-            override fun onPositionDiscontinuity(
-                oldPosition: Player.PositionInfo,
-                newPosition: Player.PositionInfo,
-                reason: Int,
-            ) {
-                // Seeks, intro skips and jumps reset stall accounting.
-                rebuffer.onSeek()
+                currentOnDead(error.errorCodeName)
             }
         }
         exo.addListener(listener)
@@ -1019,7 +986,7 @@ private fun rememberStreamPlayer(
                     "no frame: buffered=$buffered state=${exo.playbackState} " +
                         "idle=${idle / 1000}s total=${total / 1000}s -> dead",
                 )
-                currentOnDead("NO_DATA", exo.currentPosition)
+                currentOnDead("NO_DATA")
                 return@LaunchedEffect
             }
         }

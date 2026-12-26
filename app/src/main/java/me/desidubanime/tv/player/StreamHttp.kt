@@ -36,8 +36,10 @@ object StreamDns : Dns {
  *
  * Replaces DefaultHttpDataSource (HttpURLConnection) for three measured
  * reasons on these hosts:
- *  - It uses [StreamDns] (IPv4 first) and OkHttp's route retry, instead of
- *    sticking to the first address the system resolver returned.
+ *  - It uses [SmartDns]: the fastest address measured for this video first
+ *    (see [SmartDnsProbe]), then IPv4-first order from [StreamDns], plus
+ *    OkHttp's route retry. HttpURLConnection stuck to the first address the
+ *    system resolver returned.
  *  - A connect timeout of 6 s matches the app's other clients: a dead or
  *    blackholed edge is abandoned quickly instead of holding a 30 s timeout.
  *  - A 15 s read timeout recovers from a stalled server sooner. TTFB from
@@ -49,7 +51,7 @@ object StreamDns : Dns {
  */
 object StreamHttp {
     val client: OkHttpClient = OkHttpClient.Builder()
-        .dns(StreamDns)
+        .dns(SmartDns)
         .cookieJar(SessionJar)
         .connectTimeout(6, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)

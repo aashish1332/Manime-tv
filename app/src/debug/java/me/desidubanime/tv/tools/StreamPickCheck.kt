@@ -1,11 +1,10 @@
 package me.desidubanime.tv.tools
 
 import kotlinx.coroutines.runBlocking
-import me.desidubanime.tv.data.model.ServerGroup
 import me.desidubanime.tv.data.model.StreamCandidate
-import me.desidubanime.tv.player.PlayOption
-import me.desidubanime.tv.player.PlaybackFallback
-import me.desidubanime.tv.player.RebufferGuard
+import me.desidubanime.tv.player.QualityOrder
+import me.desidubanime.tv.player.SmartDns
+import me.desidubanime.tv.player.SmartDnsProbe
 import me.desidubanime.tv.player.StreamDns
 import me.desidubanime.tv.player.StreamSpeedTest
 import java.io.BufferedInputStream
@@ -181,93 +180,50 @@ fun main() = runBlocking {
         check("order inside each family is kept", mixed == listOf(v4a, v4b, v6a, v6b))
         check("IPv6-only host is unchanged", StreamDns.order(listOf(v6b, v6a)) == listOf(v6b, v6a))
 
-        println("== PlaybackFallback: next same-source quality ==")
-        fun opt(label: String, url: String, src: String?) =
-            PlayOption(label, ServerGroup.DUB, url, true, true, "HubCloud", src)
-        val q1080 = opt("ADH - HubCloud - 1080p", "https://hubcloud.mov/drive/a", "ADH")
-        val q720 = opt("ADH - HubCloud - 720p", "https://hubcloud.mov/drive/b", "ADH")
-        val q480 = opt("ADH - HubCloud - 480p", "https://hubcloud.mov/drive/c", "ADH")
-        val tw = PlayOption("TW - HubCloud - 720p", ServerGroup.DUB, "https://x/redirect/token", true, true, "HubCloud", "TW")
-        val menu = listOf(q1080, q720, q480, tw)
+        println("== SmartDns: fastest pinned address goes first ==")
+        SmartDns.clearPins()
+        val noPin = SmartDns.preferPinned("example.test", listOf(v6a, v4a, v4b), now = 1_000L)
+        check("no pin keeps IPv4 first", noPin == listOf(v4a, v4b, v6a), noPin.toString())
+        SmartDns.pin("example.test", v4b, "https://example.test/v.mp4", 900, now = 1_000L, ttlMs = 60_000)
+        val pinnedV4 = SmartDns.preferPinned("example.test", listOf(v6a, v4a, v4b), now = 2_000L)
+        check("pinned IPv4 address goes first", pinnedV4.first() == v4b && pinnedV4.size == 3, pinnedV4.toString())
+        SmartDns.pin("example.test", v6b, "https://example.test/v.mp4", 1200, now = 1_000L, ttlMs = 60_000)
+        val pinnedV6 = SmartDns.preferPinned("example.test", listOf(v4a, v4b, v6a, v6b), now = 2_000L)
+        check("pinned IPv6 address goes first when it was faster", pinnedV6.first() == v6b, pinnedV6.toString())
+        val goneAddress = SmartDns.preferPinned("example.test", listOf(v4a, v6a), now = 2_000L)
+        check("pin not in fresh DNS answer is ignored", goneAddress == listOf(v4a, v6a), goneAddress.toString())
+        val afterTtl = SmartDns.preferPinned("example.test", listOf(v6a, v4a, v4b), now = 200_000L)
+        check("pin expires after TTL", afterTtl == listOf(v4a, v4b, v6a) && SmartDns.pinned("example.test", now = 200_000L) == null)
+        SmartDns.clearPins()
+
+        println("== SmartDnsProbe: best address by measured rate ==")
+        val dSlow = SmartDnsProbe.Sample(v4a, true, TEST_CHUNK.toLong(), 320, 200, 0)
+        val dFast = SmartDnsProbe.Sample(v4b, true, TEST_CHUNK.toLong(), 20, 3200, 1)
+        check("highest measured rate wins", SmartDnsProbe.best(listOf(dSlow, dFast))?.first == v4b)
+        val dTieA = SmartDnsProbe.Sample(v4a, true, 1000, 10, 100, 0)
+        val dTieB = SmartDnsProbe.Sample(v4b, true, 1000, 10, 100, 1)
+        check("tie keeps the earlier address", SmartDnsProbe.best(listOf(dTieA, dTieB))?.first == v4a)
         check(
-            "failed 1080p falls to 720p",
-            PlaybackFallback.nextSameSource(menu, setOf(PlaybackFallback.key(q1080)), q1080) == q720,
-        )
-        check(
-            "failed 1080p+720p falls to 480p",
-            PlaybackFallback.nextSameSource(
-                menu,
-                setOf(PlaybackFallback.key(q1080), PlaybackFallback.key(q720)),
-                q720,
-            ) == q480,
-        )
-        check(
-            "no lower row left -> null",
-            PlaybackFallback.nextSameSource(
-                menu,
-                setOf(PlaybackFallback.key(q1080), PlaybackFallback.key(q720), PlaybackFallback.key(q480)),
-                q480,
+            "failed addresses are ignored",
+            SmartDnsProbe.best(
+                listOf(
+                    SmartDnsProbe.Sample(v4a, false, 0, 1, 0, 0),
+                    SmartDnsProbe.Sample(v4b, true, 0, 10, 0, 1),
+                ),
             ) == null,
         )
-        check(
-            "another source is never picked",
-            PlaybackFallback.nextSameSource(menu, emptySet(), tw) == null,
-        )
-        check(
-            "current row is skipped",
-            PlaybackFallback.nextSameSource(menu, emptySet(), q720) == q480,
-        )
+        check("no samples -> null", SmartDnsProbe.best(emptyList()) == null)
 
-        println("== RebufferGuard: seeks never lower quality ==")
-        val g = RebufferGuard()
-        check(
-            "initial buffering before first READY is ignored",
-            !g.onState(RebufferGuard.PlayState.BUFFERING, 0, true) &&
-                !g.onState(RebufferGuard.PlayState.READY, 60_000, true),
-        )
-        check(
-            "one 8 s stall is not enough",
-            !g.onState(RebufferGuard.PlayState.BUFFERING, 61_000, true) &&
-                !g.onState(RebufferGuard.PlayState.READY, 69_000, true),
-        )
-        check(
-            "second 8 s stall triggers the lower quality once",
-            !g.onState(RebufferGuard.PlayState.BUFFERING, 70_000, true) &&
-                g.onState(RebufferGuard.PlayState.READY, 78_000, true) &&
-                !g.onState(RebufferGuard.PlayState.BUFFERING, 80_000, true) &&
-                !g.onState(RebufferGuard.PlayState.READY, 120_000, true),
-        )
-        val s = RebufferGuard()
-        check("seek test starts playing", !s.onState(RebufferGuard.PlayState.READY, 0, true))
-        s.onSeek()
-        check(
-            "buffering after a seek is ignored (20 s)",
-            !s.onState(RebufferGuard.PlayState.BUFFERING, 1_000, true) &&
-                !s.onState(RebufferGuard.PlayState.READY, 21_000, true),
-        )
-        check("buffering starts before the seek event", !s.onState(RebufferGuard.PlayState.BUFFERING, 22_000, true))
-        s.onSeek()
-        check("seek event mid-buffer still ignores it", !s.onState(RebufferGuard.PlayState.READY, 45_000, true))
-        s.onSeek()
-        check(
-            "another 25 s seek buffer is ignored too",
-            !s.onState(RebufferGuard.PlayState.BUFFERING, 46_000, true) &&
-                !s.onState(RebufferGuard.PlayState.READY, 71_000, true),
-        )
-        check(
-            "real stalls after the seek still count",
-            !s.onState(RebufferGuard.PlayState.BUFFERING, 72_000, true) &&
-                !s.onState(RebufferGuard.PlayState.READY, 80_000, true) &&
-                !s.onState(RebufferGuard.PlayState.BUFFERING, 81_000, true) &&
-                s.onState(RebufferGuard.PlayState.READY, 89_000, true),
-        )
-        val once = RebufferGuard()
-        check("one 30 s stall triggers on its own", !once.onState(RebufferGuard.PlayState.READY, 0, true))
-        check(
-            "long single stall fires",
-            !once.onState(RebufferGuard.PlayState.BUFFERING, 1_000, true) &&
-                once.onState(RebufferGuard.PlayState.READY, 31_000, true),
-        )
+        println("== QualityOrder: higher resolution, larger file, then HQ ==")
+        val hq = "ADH - HubCloud - 1080P x264 HQ - 1.41 GB"
+        val tenBit = "ADH - HubCloud - 1080P x265 10bit - 166.33 MB"
+        val hqNoSize = "ADH - HubCloud - 1080P x265 10bit HQ"
+        val tenBitNoSize = "ADH - HubCloud - 1080P x265 10bit"
+        val hd = "ADH - HubCloud - 720P x264 HQ - 1.41 GB"
+        check("HQ 1.41 GB comes before 10bit 166 MB", QualityOrder.labelOrder.compare(hq, tenBit) < 0)
+        check("HQ comes before 10bit when sizes are absent", QualityOrder.labelOrder.compare(hqNoSize, tenBitNoSize) < 0)
+        check("1080p stays before 720p even when 720p has a bigger size", QualityOrder.labelOrder.compare(tenBit, hd) < 0)
+        check("size units are compared correctly", QualityOrder.sizeBytes("1.41 GB") > QualityOrder.sizeBytes("900 MB"))
 
         // WARM-UP: the first HTTP call in a fresh JVM pays class loading and
         // connection setup (about 1.5 s on a cold box). The app is always warm

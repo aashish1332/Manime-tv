@@ -17,8 +17,8 @@ android {
         targetSdk = 34
         // versionCode/versionName are what the in-app updater compares against
         // the GitHub release tag — bump versionCode on every published build.
-        versionCode = 29
-        versionName = "1.4.6"
+        versionCode = 30
+        versionName = "1.4.7"
     }
 
     buildTypes {

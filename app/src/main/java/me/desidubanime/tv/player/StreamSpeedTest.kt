@@ -54,7 +54,7 @@ object StreamSpeedTest {
             .cookieJar(me.desidubanime.tv.scrape.SessionJar)
             // Same address order as playback: a slow IPv6 edge must not make a
             // good link look bad in the speed test.
-            .dns(StreamDns)
+            .dns(SmartDns)
             .dispatcher(
                 Dispatcher().apply {
                     maxRequests = 8

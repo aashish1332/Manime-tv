@@ -119,13 +119,6 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
      */
     private var twAttempted = false
 
-    /**
-     * HubCloud options already tried and failed (or stalled) during this
-     * episode's playback. Keeps the automatic fallback moving down the server
-     * list instead of retrying the same slow row forever.
-     */
-    private val failedPlayback = HashSet<String>()
-
     /** Episode-start wall clock â€” caps TOTAL resolve time so weak boxes never sit in minutes-long unlock loops (user-reported full-TV reboots). */
     private var episodeStartedAt = 0L
 
@@ -194,16 +187,9 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
      * un-stuck from the sticky preference so the next episode doesn't start by
      * retrying the same broken one.
      */
-    fun reportPlaybackFailure(errorCode: String, positionMs: Long = 0L): Boolean {
-        // A stale callback from a player that was already replaced.
-        if (_state.value.loading) return true
+    fun reportPlaybackFailure(errorCode: String) {
         val label = _state.value.selected?.label ?: "Server"
-        // A failed or stalled 1080p row falls to the next lower quality from
-        // the SAME site before a failure card appears. On the slow hosts this
-        // is the difference between "cannot start" and a working 720p stream.
-        if (tryPlaybackFallback("$label failed ($errorCode)", positionMs)) return true
-        val selected = _state.value.selected
-        if (selected != null && PlaybackSession.preferredServerLabel == selected.stickyKey) {
+        if (PlaybackSession.preferredServerLabel == _state.value.selected?.stickyKey) {
             PlaybackSession.preferredServerLabel = null
         }
         _state.value = _state.value.copy(
@@ -214,46 +200,13 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             playable = null,
             loading = false,
             message = withTwHint(
-                if (isTwSource(selected?.sourceLabel)) {
+                if (isTwSource(_state.value.selected?.sourceLabel)) {
                     "TW server failed — you need to unlock it first ($errorCode)."
                 } else {
                     "$label failed ($errorCode) — try another server."
                 },
             ),
         )
-        return false
-    }
-
-    /**
-     * Repeated mid-playback buffering: switch to the next lower quality from
-     * the same site at the current position. Does nothing when there is no
-     * lower quality to try, so playback keeps its normal retry path.
-     */
-    fun reportPlaybackStall(positionMs: Long): Boolean {
-        if (_state.value.loading) return false
-        val label = _state.value.selected?.label ?: return false
-        val switched = tryPlaybackFallback("$label is slow", positionMs)
-        if (!switched) {
-            me.desidubanime.tv.data.DebugLog.log("player", "$label stalled; no lower quality to try")
-        }
-        return switched
-    }
-
-    private fun tryPlaybackFallback(reason: String, positionMs: Long): Boolean {
-        val s = _state.value
-        val current = s.selected ?: return false
-        // ToonWorld4All rows use the phone unlock path, not local quality fallback.
-        if (isTwSource(current.sourceLabel)) return false
-        failedPlayback += PlaybackFallback.key(current)
-        val next = PlaybackFallback.nextSameSource(s.options, failedPlayback, current) ?: return false
-        me.desidubanime.tv.data.DebugLog.log("player", "$reason — falling back to ${next.label}")
-        selectOption(
-            next,
-            fromPositionMs = positionMs,
-            notice = "$reason — trying ${next.label}…",
-            resetFailures = false,
-        )
-        return true
     }
 
     /** User picked a specific server from the menu. [fromPositionMs] = where
@@ -296,30 +249,30 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         TwUnlockHolder.put(stream, PlaybackSession.animeId)
         val req = _state.value.twUnlock
         if (req != null) PlaybackSession.preferredServerLabel = req.option.stickyKey
-        _state.value = _state.value.copy(
-            selected = req?.option ?: _state.value.selected,
-            playable = stream,
-            loading = false,
-            message = null,
-            twUnlock = null,
-        )
-        fetchSkipWindows(stream)
+        viewModelScope.launch {
+            // Smart DNS for this video before playback starts.
+            if (!stream.isHls) probeFastestDns(stream.url, stream.headers)
+            // The viewer closed the unlock screen while the DNS check ran.
+            if (req != null && _state.value.twUnlock !== req) return@launch
+            _state.value = _state.value.copy(
+                selected = req?.option ?: _state.value.selected,
+                playable = stream,
+                loading = false,
+                message = null,
+                twUnlock = null,
+            )
+            fetchSkipWindows(stream)
+        }
     }
 
-    fun selectOption(
-        option: PlayOption,
-        fromPositionMs: Long = 0,
-        notice: String? = null,
-        resetFailures: Boolean = true,
-    ) {
-        if (resetFailures) failedPlayback.clear()
+    fun selectOption(option: PlayOption, fromPositionMs: Long = 0) {
         if (fromPositionMs > 0) PlaybackSession.resumePositionMs = fromPositionMs
         PlaybackSession.preferredServerLabel = option.stickyKey
         _state.value = _state.value.copy(
             selected = option,
             playable = null,
             loading = true,
-            message = notice ?: if (option.hoster.equals("GDFlix", ignoreCase = true)) {
+            message = if (option.hoster.equals("GDFlix", ignoreCase = true)) {
                 "GDFlix can take a little longer than other servers. Please wait..."
             } else {
                 null
@@ -380,9 +333,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
                     fetchSkipWindows(resolved)
                     return@launch
                 }
-                val next = _state.value.options.firstOrNull {
-                    it !in tried && it.embedUrl !in failedPlayback
-                }
+                val next = _state.value.options.firstOrNull { it !in tried }
                 if (next == null || tried.size >= MAX_PICK_FALLBACK) {
                     // NOTHING PLAYED. If a ToonWorld4All row was involved, the
                     // reason is almost always the site's captcha gate — so offer
@@ -483,23 +434,65 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         links: List<me.desidubanime.tv.data.model.StreamCandidate>,
         option: PlayOption,
     ): Playable.Stream {
-        if (links.size <= 1 || links.all { it.isHls }) return links.first().toStream()
-        val started = System.currentTimeMillis()
-        val result = StreamSpeedTest.pick(links)
-        result.samples.forEach { s ->
+        val chosen = if (links.size <= 1 || links.all { it.isHls }) {
+            links.first()
+        } else {
+            val started = System.currentTimeMillis()
+            val result = StreamSpeedTest.pick(links)
+            result.samples.forEach { s ->
+                me.desidubanime.tv.data.DebugLog.log(
+                    "speed",
+                    "${s.candidate.label} ${s.kbps} KB/s (${s.bytes}b in ${s.ms}ms)" +
+                        if (s.ok) "" else " dead",
+                )
+            }
+            val picked = result.winner ?: links.first()
             me.desidubanime.tv.data.DebugLog.log(
                 "speed",
-                "${s.candidate.label} ${s.kbps} KB/s (${s.bytes}b in ${s.ms}ms)" +
+                "${option.hoster} picked ${picked.label} in ${System.currentTimeMillis() - started}ms" +
+                    " (${links.size} links)",
+            )
+            picked
+        }
+        // Smart DNS for this particular video: test the stream host's
+        // addresses on the real file and pin the fastest one for playback.
+        if (!chosen.isHls) probeFastestDns(chosen.url, chosen.headers)
+        return chosen.toStream()
+    }
+
+    /**
+     * Test every DNS address of the stream host on the actual video URL and
+     * pin the fastest one in [SmartDns]. The player's OkHttp client then
+     * opens the stream from that address first. A failed probe keeps the
+     * default IPv4-first order.
+     */
+    private suspend fun probeFastestDns(url: String, headers: Map<String, String>) {
+        val started = System.currentTimeMillis()
+        val result = SmartDnsProbe.pick(url, headers)
+        val host = result.host ?: return
+        result.samples.forEach { s ->
+            me.desidubanime.tv.data.DebugLog.log(
+                "dns",
+                "$host ${s.address.hostAddress} ${s.kbps} KB/s (${s.bytes}b in ${s.ms}ms)" +
                     if (s.ok) "" else " dead",
             )
         }
-        val chosen = result.winner ?: links.first()
-        me.desidubanime.tv.data.DebugLog.log(
-            "speed",
-            "${option.hoster} picked ${chosen.label} in ${System.currentTimeMillis() - started}ms" +
-                " (${links.size} links)",
-        )
-        return chosen.toStream()
+        val win = result.winner
+        if (win != null) {
+            me.desidubanime.tv.data.DebugLog.log(
+                "dns",
+                "$host pinned ${win.hostAddress} in ${System.currentTimeMillis() - started}ms" +
+                    " (${result.samples.size} addresses)",
+            )
+            // Drop idle connections opened before the pin, so the new stream
+            // really connects through the pinned address.
+            StreamHttp.client.connectionPool.evictAll()
+        } else if (result.samples.isNotEmpty()) {
+            me.desidubanime.tv.data.DebugLog.log(
+                "dns",
+                "$host kept default order (${result.samples.size} addresses, no winner)",
+            )
+        }
     }
 
     private fun fetchSkipWindows(playable: Playable) {
@@ -515,7 +508,6 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun loadEpisode(index: Int) {
         val ep = episodes.getOrNull(index) ?: return
-        failedPlayback.clear()
         // Stale one-shot resume (set by a server switch) must not leak into a
         // different episode. Continue Watching sets it AFTER navigation, and
         // start() runs loadEpisode before the player exists â€” safe to clear
@@ -590,6 +582,9 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             // rows only ever cost the viewer time. Each quality HubCloud lists
             // (480p / 720p / 1080p) stays its own row, never collapsed.
             .filter { it.hoster.equals("HubCloud", ignoreCase = true) }
+            // Higher resolution first, then the larger file and HQ variant
+            // within a resolution (see QualityOrder).
+            .sortedWith(QualityOrder.linkOrder)
             .map { link ->
             PlayOption(
                 label = "${link.source.label} - ${link.hoster} - ${link.quality}",

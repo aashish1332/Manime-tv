@@ -2,6 +2,7 @@ package me.desidubanime.tv.tools
 
 import kotlinx.serialization.json.Json
 import me.desidubanime.tv.data.model.AdhPost
+import me.desidubanime.tv.player.QualityOrder
 import me.desidubanime.tv.scrape.AdhScraper
 import java.io.File
 
@@ -96,6 +97,16 @@ fun main() {
         links.map { it.quality }.distinct().toString(),
     )
     println("   movie links: ${links.size} — " + links.map { "${it.hoster} ${it.quality}" }.distinct().joinToString(", "))
+    val movieHub = links.filter { it.hoster == "HubCloud" }.sortedWith(QualityOrder.linkOrder)
+    val movieHq = movieHub.indexOfFirst { it.quality.contains("1080P") && QualityOrder.isHq(it.quality) }
+    val movieTenBit = movieHub.indexOfFirst {
+        it.quality.contains("1080P") && it.quality.contains("10bit", true) && !QualityOrder.isHq(it.quality)
+    }
+    check(
+        "movie: 1080p HQ comes before plain 1080p 10bit",
+        movieHq >= 0 && movieTenBit >= 0 && movieHq < movieTenBit,
+        movieHub.map { it.quality }.toString(),
+    )
 
     println("== a /episode/ page still parses every episode ==")
     val series = AdhScraper.parsePage(seriesFile.readText(), SERIES_URL)
@@ -108,6 +119,24 @@ fun main() {
     check("sorted by number", s.map { it.number } == s.map { it.number }.sorted())
     check("HubCloud present somewhere", s.any { ep -> ep.links.any { it.hoster == "HubCloud" } })
     println("   series episodes: ${s.size}, numbers ${s.map { it.number }}")
+    val seriesWithHq = s.firstOrNull { ep ->
+        val hs = ep.links.filter { it.hoster == "HubCloud" }
+        hs.any { it.quality.contains("1080P") && QualityOrder.isHq(it.quality) } &&
+            hs.any {
+                it.quality.contains("1080P") && it.quality.contains("10bit", true) && !QualityOrder.isHq(it.quality)
+            }
+    }
+    val seriesHub = seriesWithHq?.links.orEmpty().filter { it.hoster == "HubCloud" }
+        .sortedWith(QualityOrder.linkOrder)
+    val seriesHq = seriesHub.indexOfFirst { it.quality.contains("1080P") && QualityOrder.isHq(it.quality) }
+    val seriesTenBit = seriesHub.indexOfFirst {
+        it.quality.contains("1080P") && it.quality.contains("10bit", true) && !QualityOrder.isHq(it.quality)
+    }
+    check(
+        "series: 1080p HQ (1.41 GB) comes before 10bit",
+        seriesWithHq != null && seriesHq >= 0 && seriesTenBit >= 0 && seriesHq < seriesTenBit,
+        seriesHub.map { it.quality }.toString(),
+    )
 
     println("== a movie POST becomes a card (the real Slime movie post) ==")
     val postFile = File(System.getenv("ADH_MOVIE_POST") ?: "tools/probe/adh_movie_post.json")
