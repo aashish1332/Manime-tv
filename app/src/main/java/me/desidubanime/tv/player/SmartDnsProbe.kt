@@ -8,6 +8,7 @@ import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import me.desidubanime.tv.data.api.Api
+import me.desidubanime.tv.data.api.DohDns
 import me.desidubanime.tv.scrape.SessionJar
 import okhttp3.Call
 import okhttp3.Callback
@@ -90,7 +91,7 @@ object SmartDnsProbe {
         headers: Map<String, String>,
         windowMs: Long = WINDOW_MS,
         chunkBytes: Int = CHUNK_BYTES,
-        resolve: (String) -> List<InetAddress> = { Dns.SYSTEM.lookup(it) },
+        resolve: (String) -> List<InetAddress> = { DohDns.lookup(it) },
     ): Result {
         val host = url.toHttpUrlOrNull()?.host
             ?: return Result(null, null, emptyList())

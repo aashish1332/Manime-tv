@@ -1052,7 +1052,13 @@ class AnimeRepository(
     private suspend fun fetchAdhHomeFeed(): HomeFeed = withContext(Dispatchers.IO) {
         // The FEED lane (wpFeed / Network.feed) so a feed load and a click never
         // share a connection queue.
-        val adhPosts = runCatching { adhPostsForMerge(Network.feed) }.getOrDefault(emptyList())
+        // A failed ADH fetch must show as an error, not as "Nothing to show
+        // yet": an empty successful feed tells the viewer the sites are empty
+        // when the real problem is that the site did not answer.
+        val adhPosts = runCatching { adhPostsForMerge(Network.feed) }.getOrElse {
+            throw java.io.IOException("AnimeDubHindi did not answer: ${it.message ?: it.javaClass.simpleName}")
+        }
+        if (adhPosts.isEmpty()) throw java.io.IOException("AnimeDubHindi returned no posts.")
 
         // Real episode times before any card is stamped — the New Episodes row
         // is built from them. One small request, and it never fails the feed.

@@ -1,5 +1,6 @@
 package me.desidubanime.tv.player
 
+import me.desidubanime.tv.data.api.DohDns
 import okhttp3.Dns
 import java.net.InetAddress
 import java.util.concurrent.ConcurrentHashMap
@@ -28,7 +29,7 @@ object SmartDns : Dns {
     private val pins = ConcurrentHashMap<String, Pin>()
 
     override fun lookup(hostname: String): List<InetAddress> =
-        preferPinned(hostname, Dns.SYSTEM.lookup(hostname))
+        preferPinned(hostname, DohDns.lookup(hostname))
 
     /**
      * Pinned address first (only when the pin is valid and the fresh DNS

@@ -1,6 +1,7 @@
 package me.desidubanime.tv.tools
 
 import kotlinx.coroutines.runBlocking
+import me.desidubanime.tv.data.api.DohDns
 import me.desidubanime.tv.data.model.StreamCandidate
 import me.desidubanime.tv.player.QualityOrder
 import me.desidubanime.tv.player.SmartDns
@@ -179,6 +180,29 @@ fun main() = runBlocking {
         check("IPv6 addresses stay as fallback", mixed[2] is Inet6Address && mixed[3] is Inet6Address, mixed.toString())
         check("order inside each family is kept", mixed == listOf(v4a, v4b, v6a, v6b))
         check("IPv6-only host is unchanged", StreamDns.order(listOf(v6b, v6a)) == listOf(v6b, v6a))
+
+        println("== DohDns: DNS-over-HTTPS answers ==")
+        val dohA = DohDns.parseAnswer(
+            "{\"Status\":0,\"Answer\":[{\"name\":\"www.animedubhindi.link\",\"type\":1,\"TTL\":268,\"data\":\"104.21.87.181\"},{\"name\":\"www.animedubhindi.link\",\"type\":1,\"TTL\":300,\"data\":\"172.67.170.129\"}]}",
+        )
+        check(
+            "A records are read with the smallest TTL",
+            dohA?.addresses == listOf("104.21.87.181", "172.67.170.129") && dohA.ttlSeconds == 268L,
+            dohA.toString(),
+        )
+        val dohBoth = DohDns.parseAnswer(
+            "{\"Status\":0,\"Answer\":[{\"type\":1,\"TTL\":300,\"data\":\"104.21.87.181\"},{\"type\":28,\"TTL\":300,\"data\":\"2606:4700:3030::6815:57b5\"},{\"type\":5,\"TTL\":10,\"data\":\"alias.example.\"}]}",
+        )
+        check(
+            "A and AAAA are read, CNAME is skipped",
+            dohBoth?.addresses == listOf("104.21.87.181", "2606:4700:3030::6815:57b5"),
+            dohBoth.toString(),
+        )
+        val dohFail = DohDns.parseAnswer("{\"Status\":2}")
+        check("SERVFAIL gives an empty answer", dohFail?.addresses?.isEmpty() == true)
+        check("non-JSON gives null", DohDns.parseAnswer("<html>blocked</html>") == null)
+        check("IP literal is detected", DohDns.isIpLiteral("1.1.1.1") && DohDns.isIpLiteral("2606:4700::1"))
+        check("a hostname is not an IP literal", !DohDns.isIpLiteral("www.animedubhindi.link"))
 
         println("== SmartDns: fastest pinned address goes first ==")
         SmartDns.clearPins()

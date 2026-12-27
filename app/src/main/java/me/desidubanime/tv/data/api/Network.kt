@@ -45,6 +45,9 @@ object Network {
      * it — the whole point is that this queue stays empty until a click lands.
      */
     val client: OkHttpClient = OkHttpClient.Builder()
+        // DoH first: a network that blocks a site by DNS cannot hide it from
+        // the app (see DohDns). Falls back to the system resolver.
+        .dns(DohDns)
         .addInterceptor(headerInterceptor)
         // Disk cache: WP/Cloudflare responses revalidate cheaply (ETag/304),
         // which makes cold screens noticeably faster on slow connections.
@@ -128,6 +131,7 @@ object Network {
      * seconds" feel. Own dispatcher, own queue, same browser headers.
      */
     val images: OkHttpClient = OkHttpClient.Builder()
+        .dns(DohDns)
         .addInterceptor(headerInterceptor)
         .dispatcher(
             Dispatcher().apply {
@@ -140,6 +144,7 @@ object Network {
         .build()
 
     val bulk: OkHttpClient = OkHttpClient.Builder()
+        .dns(DohDns)
         .addInterceptor(headerInterceptor)
         .addInterceptor { chain ->
             // Parks for clicks AND for the home-feed build: both are what the

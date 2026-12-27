@@ -1,6 +1,7 @@
 package me.desidubanime.tv.player
 
 import me.desidubanime.tv.data.api.Api
+import me.desidubanime.tv.data.api.DohDns
 import me.desidubanime.tv.scrape.SessionJar
 import okhttp3.Dns
 import okhttp3.OkHttpClient
@@ -24,7 +25,9 @@ import java.util.concurrent.TimeUnit
  * keeps the player off a slow IPv6 edge without dropping IPv6 support.
  */
 object StreamDns : Dns {
-    override fun lookup(hostname: String): List<InetAddress> = order(Dns.SYSTEM.lookup(hostname))
+    // DoH first (DohDns), with the system resolver as the fallback: a DNS
+    // block must not hide the stream hosts either.
+    override fun lookup(hostname: String): List<InetAddress> = order(DohDns.lookup(hostname))
 
     /** IPv4 addresses first, IPv6 after them. Order inside each family is kept. */
     fun order(addresses: List<InetAddress>): List<InetAddress> =
