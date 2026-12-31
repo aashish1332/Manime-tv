@@ -7,6 +7,7 @@ import me.desidubanime.tv.player.QualityOrder
 import me.desidubanime.tv.player.SmartDns
 import me.desidubanime.tv.player.SmartDnsProbe
 import me.desidubanime.tv.player.StreamDns
+import me.desidubanime.tv.player.StreamRetryRule
 import me.desidubanime.tv.player.StreamSpeedTest
 import java.io.BufferedInputStream
 import java.io.InputStream
@@ -237,6 +238,35 @@ fun main() = runBlocking {
             ) == null,
         )
         check("no samples -> null", SmartDnsProbe.best(emptyList()) == null)
+
+        println("== StreamRetryRule: stall reconnect retries ==")
+        check(
+            "a read timeout gets a retry delay",
+            StreamRetryRule.delayMsFor(1, java.net.SocketTimeoutException()) == 1_000L,
+        )
+        check(
+            "retry delay grows and stops at the cap",
+            StreamRetryRule.delayMsFor(4, java.io.IOException()) == 4_000L &&
+                StreamRetryRule.delayMsFor(6, java.io.IOException()) == StreamRetryRule.MAX_DELAY_MS,
+        )
+        check(
+            "retries stop after the limit",
+            StreamRetryRule.delayMsFor(StreamRetryRule.MAX_RETRIES + 1, java.io.IOException()) == null,
+        )
+        check(
+            "HTTP 403/404 (expired link) are not temporary",
+            !StreamRetryRule.isTemporaryHttpCode(403) && !StreamRetryRule.isTemporaryHttpCode(404),
+        )
+        check(
+            "HTTP 408/429/5xx are temporary",
+            StreamRetryRule.isTemporaryHttpCode(408) &&
+                StreamRetryRule.isTemporaryHttpCode(429) &&
+                StreamRetryRule.isTemporaryHttpCode(503),
+        )
+        check(
+            "a non-network error is not retried",
+            StreamRetryRule.delayMsFor(1, IllegalStateException("bad")) == null,
+        )
 
         println("== QualityOrder: higher resolution, larger file, then HQ ==")
         val hq = "ADH - HubCloud - 1080P x264 HQ - 1.41 GB"

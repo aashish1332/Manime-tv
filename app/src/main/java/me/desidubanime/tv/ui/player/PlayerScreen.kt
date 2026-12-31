@@ -58,6 +58,8 @@ import me.desidubanime.tv.player.PlayerKeyBus
 import me.desidubanime.tv.player.PlayerViewModel
 import me.desidubanime.tv.player.StreamHttp
 import me.desidubanime.tv.player.StreamResolver
+import me.desidubanime.tv.player.StreamRetryPolicy
+import me.desidubanime.tv.player.StreamRetryRule
 import me.desidubanime.tv.data.DebugLog
 import me.desidubanime.tv.data.ServiceLocator
 
@@ -96,6 +98,9 @@ fun PlayerScreen(
     var statsOpen by remember { mutableStateOf(false) }
     // Non-null -> the failure card owns the screen: Retry / Choose server / Close.
     var playError by remember { mutableStateOf<String?>(null) }
+    // Position where the last stream died. The player is gone when the error
+    // card shows, so Retry and server pick must resume from this saved spot.
+    var resumeAfterErrorMs by remember { mutableStateOf(0L) }
     var resizeMode by remember { mutableIntStateOf(0) }
     var subScale by remember { mutableStateOf(1f) }
     var fpsCap by remember { mutableStateOf("auto") }
@@ -184,7 +189,8 @@ fun PlayerScreen(
         // the clearance expired). Surface it and open the server list so the
         // user can pick another one — previously this was a black screen with
         // no explanation and no way forward except BACK.
-        onDead = { code ->
+        onDead = { code, positionMs ->
+            resumeAfterErrorMs = positionMs.coerceAtLeast(0L)
             vm.reportPlaybackFailure(code)
             // A card, not a silent jump to the server list: "it did not play"
             // has three answers (retry, another server, leave) and the viewer
@@ -192,6 +198,12 @@ fun PlayerScreen(
             playError = code
         },
     )
+    // Where a server pick / Retry should start: the live player position when
+    // there is one, else the position saved when the last stream died.
+    fun resumePositionForPick(): Long =
+        (exo?.currentPosition ?: 0L).takeIf { it > 0 } ?: resumeAfterErrorMs
+    // A new stream is live again: the saved error position is no longer needed.
+    LaunchedEffect(stream?.url) { if (stream != null) resumeAfterErrorMs = 0L }
     val rootFocus = remember { FocusRequester() }
     // Live handle on the embed WebView so remote keys can tap into it.
     val embedWebView = remember { mutableStateOf<WebView?>(null) }
@@ -445,7 +457,7 @@ fun PlayerScreen(
                 onRetry = {
                     playError = null
                     state.selected?.let { opt ->
-                        vm.selectOption(opt, exo?.currentPosition ?: 0L)
+                        vm.selectOption(opt, resumePositionForPick())
                     }
                 },
                 onChooseServer = { playError = null; overlay = Overlay.SERVERS },
@@ -461,20 +473,20 @@ fun PlayerScreen(
                     onPrev = { overlay = Overlay.NONE; vm.previous() },
                     onNext = { overlay = Overlay.NONE; vm.next() },
                     onSeek = { seekBy(it) },
-                    onPickOption = { overlay = Overlay.NONE; vm.selectOption(it, exo.currentPosition) },
+                    onPickOption = { overlay = Overlay.NONE; vm.selectOption(it, resumePositionForPick()) },
                     onDismiss = { overlay = Overlay.NONE },
                 )
             }
             Overlay.SERVERS -> ServerQuickList(
                 options = state.options,
                 selected = state.selected,
-                onPick = { overlay = Overlay.NONE; vm.selectOption(it, exo?.currentPosition ?: 0) },
+                onPick = { overlay = Overlay.NONE; vm.selectOption(it, resumePositionForPick()) },
                 onDismiss = { overlay = Overlay.NONE },
             )
             Overlay.MENU -> PlayerMenu(
                 state = state,
                 player = exo,
-                onPick = { vm.selectOption(it, exo?.currentPosition ?: 0); overlay = Overlay.NONE },
+                onPick = { vm.selectOption(it, resumePositionForPick()); overlay = Overlay.NONE },
                 onNext = { vm.next(); overlay = Overlay.NONE },
                 onPrev = { vm.previous(); overlay = Overlay.NONE },
                 onClose = { overlay = Overlay.NONE },
@@ -780,7 +792,7 @@ private fun forwardBufferBytes(lowRam: Boolean): Int {
 private fun rememberStreamPlayer(
     stream: Playable.Stream?,
     onEnded: () -> Unit,
-    onDead: (String) -> Unit,
+    onDead: (String, Long) -> Unit,
     /** Changes when a sidecar subtitle file is rewritten under us. */
     subGen: Int = 0,
 ): ExoPlayer? {
@@ -807,6 +819,12 @@ private fun rememberStreamPlayer(
         // order and held 30 s timeouts (see StreamHttp.kt).
         val httpFactory = OkHttpDataSource.Factory(StreamHttp.client)
             .setDefaultRequestProperties(StreamHttp.headers(stream.headers))
+        // Reconnect on a stalled/failed read without closing the player: more
+        // attempts than the default 3, and each attempt drops the pinned DNS
+        // address and pooled connections (see StreamRetryRule).
+        val retryPolicy = StreamRetryPolicy { attempt ->
+            StreamHttp.onLoadFailed(stream.url, stream.headers, attempt)
+        }
         // Sidecar subtitles the resolver sniffed next to the stream (.vtt/.srt).
         val subtitleConfigs = stream.subtitles.map { sub ->
             MediaItem.SubtitleConfiguration.Builder(android.net.Uri.parse(sub.url))
@@ -827,7 +845,10 @@ private fun rememberStreamPlayer(
             androidx.media3.exoplayer.DefaultRenderersFactory(context)
                 .setEnableDecoderFallback(true),
         )
-            .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory))
+            .setMediaSourceFactory(
+                DefaultMediaSourceFactory(httpFactory)
+                    .setLoadErrorHandlingPolicy(retryPolicy),
+            )
             // Bursty hosts (R2/pixeldrain/CLOUD) hand out media in clumps with
             // dead patches; a short forward buffer drains mid-clump and the
             // picture stutters. 45s/75s rides those gaps out while the byte cap
@@ -923,30 +944,40 @@ private fun rememberStreamPlayer(
             var retries = 0
 
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                val position = exo.currentPosition.coerceAtLeast(0L)
                 val dur = exo.duration
-                val nearEnd = dur > 0 && exo.currentPosition >= dur - 20_000
+                val nearEnd = dur > 0 && position >= dur - 20_000
                 if (nearEnd) {
                     currentOnEnded()
                     return
                 }
                 val cause = error.cause
                 val detail = cause?.let { " (${it.javaClass.simpleName}: ${it.message})" }.orEmpty()
-                if (retries < 3) {
+                // Fresh DNS check and fresh connections before any next attempt.
+                StreamHttp.onLoadFailed(stream.url, stream.headers, 0)
+                // Only network-type errors get another prepare(); an expired
+                // signed link (HTTP 403/404) cannot be fixed by retrying it.
+                val causeOrSelf: Throwable = cause ?: error
+                val retryable = StreamRetryRule.delayMsFor(
+                    1,
+                    causeOrSelf,
+                    StreamRetryPolicy.httpCodeOf(causeOrSelf),
+                ) != null
+                if (retryable && retries < 3) {
                     retries++
                     DebugLog.log("player", "error ${error.errorCodeName}, retry $retries/3$detail")
                     // KEEP THE VIEWER'S PAUSE. This used to force play, so a
                     // connection error while the video was paused started it
                     // again on its own. prepare() does not touch playWhenReady,
                     // so leaving it alone retries in the state the viewer chose.
-                    exo.seekTo(exo.currentPosition)
+                    exo.seekTo(position)
                     exo.prepare()
                     return
                 }
-                // Out of retries and nothing ever played: the stream is not
-                // going to start. Say so instead of sitting on a black screen
-                // forever, which is what this branch used to do.
-                DebugLog.log("player", "gave up: ${error.errorCodeName}$detail")
-                currentOnDead(error.errorCodeName)
+                // Out of retries: hand the failure to the error card with the
+                // position saved, so Retry/another server resumes there.
+                DebugLog.log("player", "gave up at ${position}ms: ${error.errorCodeName}$detail")
+                currentOnDead(error.errorCodeName, position)
             }
         }
         exo.addListener(listener)
@@ -986,7 +1017,7 @@ private fun rememberStreamPlayer(
                     "no frame: buffered=$buffered state=${exo.playbackState} " +
                         "idle=${idle / 1000}s total=${total / 1000}s -> dead",
                 )
-                currentOnDead("NO_DATA")
+                currentOnDead("NO_DATA", exo.currentPosition.coerceAtLeast(0L))
                 return@LaunchedEffect
             }
         }

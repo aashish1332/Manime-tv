@@ -188,6 +188,11 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
      * retrying the same broken one.
      */
     fun reportPlaybackFailure(errorCode: String) {
+        // The stream died: drop its pinned DNS address and pooled connections
+        // so a Retry or another server gets fresh ones without an app restart.
+        (_state.value.playable as? Playable.Stream)?.let { failed ->
+            StreamHttp.onLoadFailed(failed.url, failed.headers, 0)
+        }
         val label = _state.value.selected?.label ?: "Server"
         if (PlaybackSession.preferredServerLabel == _state.value.selected?.stickyKey) {
             PlaybackSession.preferredServerLabel = null

@@ -33,7 +33,10 @@ class AppSettings(private val context: Context) {
     private val resizeModeKey = stringPreferencesKey("player_resize_mode")
 
     val adhBaseUrl: Flow<String> = context.settingsDataStore.data.map { prefs ->
-        prefs[adhKey]?.takeIf { it.isNotBlank() } ?: DEFAULT_ADH_BASE
+        prefs[adhKey]
+            ?.takeIf { it.isNotBlank() }
+            ?.takeIf { it != OLD_ADH_BASE }
+            ?: DEFAULT_ADH_BASE
     }
 
     suspend fun adhBase(): String = adhBaseUrl.first()
@@ -146,7 +149,9 @@ class AppSettings(private val context: Context) {
     }
 
     companion object {
-        const val DEFAULT_ADH_BASE = "https://www.animedubhindi.link"
+        const val DEFAULT_ADH_BASE = "https://www.animedubhindi.one"
+        /** Previous default, still stored on installed builds; treat it as default. */
+        private const val OLD_ADH_BASE = "https://www.animedubhindi.link"
         const val DEFAULT_TW_BASE = "https://toonworld4all.me"
     }
 }

@@ -104,7 +104,7 @@ fun SettingsScreen(onBack: () -> Unit) {
             modifier = Modifier.fillMaxWidth(0.7f).padding(vertical = 8.dp),
             singleLine = true,
             colors = fieldColors,
-            label = { Text("https://www.animedubhindi.link") },
+            label = { Text(me.desidubanime.tv.data.settings.AppSettings.DEFAULT_ADH_BASE) },
         )
 
         Spacer(Modifier.height(16.dp))

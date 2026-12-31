@@ -1,9 +1,15 @@
 package me.desidubanime.tv.player
 
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import me.desidubanime.tv.data.DebugLog
 import me.desidubanime.tv.data.api.Api
 import me.desidubanime.tv.data.api.DohDns
 import me.desidubanime.tv.scrape.SessionJar
 import okhttp3.Dns
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import java.net.Inet6Address
 import java.net.InetAddress
@@ -60,6 +66,41 @@ object StreamHttp {
         .readTimeout(15, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .build()
+
+    private val recoveryScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /**
+     * A stream read stalled or failed. Drop the pinned address and the pooled
+     * connections, so the next attempt opens a fresh connection through a
+     * freshly checked address. On the first attempts the host's addresses are
+     * measured again in the background, exactly like before playback started.
+     * The player keeps its URL, buffer and position; nothing is restarted.
+     */
+    fun onLoadFailed(url: String, headers: Map<String, String>, attempt: Int) {
+        val host = url.toHttpUrlOrNull()?.host ?: return
+        SmartDns.unpin(host)
+        client.connectionPool.evictAll()
+        runCatching {
+            DebugLog.log(
+                "stream",
+                "read failed (#$attempt) $host: DNS unpinned, connections cleared",
+            )
+        }
+        if (attempt <= 2) {
+            recoveryScope.launch {
+                val result = runCatching { SmartDnsProbe.pick(url, headers) }.getOrNull()
+                val winner = result?.winner
+                if (winner != null) client.connectionPool.evictAll()
+                runCatching {
+                    DebugLog.log(
+                        "stream",
+                        "DNS re-check $host: " +
+                            (winner?.hostAddress ?: "no winner, default order"),
+                    )
+                }
+            }
+        }
+    }
 
     /** Headers for the player, always with one User-Agent. */
     fun headers(streamHeaders: Map<String, String>): Map<String, String> =
